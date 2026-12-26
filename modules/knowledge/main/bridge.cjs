@@ -67,6 +67,8 @@ function registerKnowledgeBridge({
     'classifier-info': () => getManager().getClassifierInfo(),
     'set-category': (hash, category, basedOnId) => getManager().setFileCategory(hash, category, basedOnId),
     'clear-category': hash => getManager().clearFileCategory(hash),
+    'tool': request => getManager().knowledgeTool(request),
+    'check-context': input => getManager().checkKnowledgeContext(input),
     'search-documents': options => getManager().searchDocuments(options),
     'search-info': () => getManager().getSearchIndexInfo(),
     'rebuild-search': () => getManager().rebuildSearchIndex(),
@@ -98,6 +100,10 @@ function registerKnowledgeBridge({
     handle(`qishi:knowledge:${name}`, (_event, ...args) => command(...args));
   }
   return {
+    assertAccessRevision: revision => {
+      if (!manager || closing) throw new Error('资料库已变化，请重新提问。');
+      manager.assertAccessRevision(revision);
+    },
     prepareAssignmentTask: id => getManager().prepareAssignmentTask(id),
     withAssignmentTaskSource: (source, commit) => getManager().withAssignmentTaskSource(source, commit),
     resolveAssignmentTask: source => getManager().resolveAssignmentTask(source),

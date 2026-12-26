@@ -1,4 +1,16 @@
-export type ChatMessage = { role: 'assistant' | 'user'; text: string; createdAt?: string };
+import type { KnowledgeAnswerCitation } from './agent/knowledge-agent';
+
+export type ChatMessage = {
+  role: 'assistant' | 'user';
+  text: string;
+  createdAt?: string;
+  // Link the question and its final reply without persisting tool transcripts.
+  knowledgeSession?: string;
+  knowledgeTurnId?: string;
+  knowledgeStopped?: boolean;
+  knowledgeRevision?: string;
+  citations?: KnowledgeAnswerCitation[];
+};
 
 /** Legacy records remain undated. Only newly produced messages receive a timestamp. */
 export function timestampChatMessage(message: ChatMessage, now = new Date()): ChatMessage {

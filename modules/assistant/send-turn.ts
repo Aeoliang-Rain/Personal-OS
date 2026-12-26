@@ -14,6 +14,8 @@ import { type PlanningServiceResult } from './planning/service/types';
 import { invalidatePlanningDraft } from './planning/service/planning-dialogue';
 import { runPlanningAgent } from './planning';
 import { ConversationResponseError } from '../../shared/ai-provider/conversation-response';
+import type { KnowledgeAgentOptions } from './agent/knowledge-agent';
+import { runKnowledgeAgent } from './agent/knowledge-agent';
 import { needsInterpretation } from './routing';
 import type { AgentContextReader, AgentProposalBasis } from './planning/service/types';
 import type { StudyTask, TaskDraft } from '../tasks';
@@ -28,6 +30,12 @@ type ChatMessageSetter = Setter<ChatMessage[]>;
 type ScheduleSnapshot = { courses: (Course & {fallbackEnd: string})[]; events: {id:string;title:string;date:string;startTime:string;endTime:string;endDate?:string;completed?:boolean;fixed?:boolean}[] };
 
 export type TurnPorts = {
+  knowledgeTurn?: Omit<KnowledgeAgentOptions, 'question' | 'history' | 'signal'> & {
+    session: string;
+    isCurrent: () => boolean;
+    readChatMessages?: () => ChatMessage[];
+    edit?: { turnId: string; text: string; inline?: boolean };
+  };
   chatInput: string;
   chatBusy: boolean;
   proposalBusy: boolean;
@@ -86,8 +94,29 @@ export type TurnPorts = {
   desktop?: Pick<NonNullable<Window['qishiDesktop']>, 'getPlanningMemoryContext' | 'rejectPlanProposal'>;
 };
 
+function knowledgeHistory(messages: ChatMessage[], session: string) {
+  const history: KnowledgeAgentOptions['history'][number][] = [];
+  // Check adjacency before filtering sessions so unrelated turns cannot form a pair.
+  for (let i = 0; i < messages.length; i++) {
+    const question = messages[i], answer = messages[i + 1];
+    if (question.role !== 'user' || question.knowledgeSession !== session) continue;
+    if (question.knowledgeStopped) {
+      history.push({ role: 'user', text: question.text, knowledgeStopped: true });
+      continue;
+    }
+    if (answer?.role !== 'assistant' || answer.knowledgeSession !== session
+      || question.knowledgeTurnId !== answer.knowledgeTurnId) continue;
+    history.push(
+      { role: 'user', text: question.text },
+      { role: 'assistant', text: answer.text, knowledgeRevision: answer.knowledgeRevision,
+        citations: answer.citations },
+    );
+  }
+  return history;
+}
+
 export async function sendAssistantTurn({
-  chatInput, chatBusy, proposalBusy, chatMessages, setChatMessages,
+  knowledgeTurn, chatInput, chatBusy, proposalBusy, chatMessages, setChatMessages,
   setChatInput, setChatBusy, characterReaction, providerRequest, setCanCancelProvider,
   planningDialogue, aiReady, planningContextStart, appendChatMessage, studyTasks,
   saveQueue, calendarRevision, readCaptureTasks, getAiScheduleSnapshot, annotations,
@@ -102,13 +131,31 @@ export async function sendAssistantTurn({
   getAgentContext, requestJson, desktop, readDetail, refreshAgenda,
 }: TurnPorts, preset?: string) {
 
-    const text = (preset ?? chatInput).trim();
+    const edit = knowledgeTurn?.edit;
+    const text = (edit?.text ?? preset ?? chatInput).trim();
     if (!text || chatBusy || proposalBusy) return;
+    const isTarget = (message: ChatMessage) => !!edit && message.knowledgeSession === knowledgeTurn?.session
+      && message.knowledgeTurnId === edit.turnId;
+    const hasTarget = (history: ChatMessage[]) => history.some(message => message.role === 'user' && isTarget(message));
+    if (knowledgeTurn && edit && (!edit.turnId || !hasTarget(chatMessages)
+        || !knowledgeTurn.isCurrent() || text.length > 6000)) {
+      showNotice('无法重新发送，请检查原提问和当前资料会话。');
+      return;
+    }
+    // Only the model sees the edit until the replacement succeeds. Chat changes are autosaved.
+    const previous = edit ? chatMessages.filter(message => !isTarget(message)) : chatMessages;
     const requestedAt = new Date();
     const requestDate = shanghaiClock(requestedAt).date;
-    const nextMessages: ChatMessage[] = [...chatMessages, timestampChatMessage({ role: 'user', text }, requestedAt)];
-    setChatMessages(nextMessages);
-    setChatInput('');
+    const question = timestampChatMessage({
+      role: 'user', text, ...(knowledgeTurn && { knowledgeSession: knowledgeTurn.session, knowledgeTurnId: crypto.randomUUID() }),
+    }, requestedAt);
+    const messages = [...previous, question];
+    if (!edit) {
+      setChatMessages(messages);
+      setChatInput('');
+    }
+    // Preserve absolute history indices for the planner even when scoped turns are interleaved.
+    const nextMessages = messages.slice(planningContextStart.current).filter(message => !message.knowledgeSession);
     setChatBusy(true);
     const feedback = characterReaction.startRequest(text);
     let characterPlanning = false;
@@ -124,6 +171,58 @@ export async function sendAssistantTurn({
 
     try {
 
+      if (knowledgeTurn) {
+        const { session, isCurrent, knowledge, model, onProgress } = knowledgeTurn;
+        const controller = new AbortController();
+        providerRequest.current = controller;
+        setCanCancelProvider(true);
+        const timeout = setTimeout(() => controller.abort('timeout'), 90_000);
+        try {
+          const result = await runKnowledgeAgent({
+            knowledge, model, onProgress, question: text, signal: controller.signal,
+            history: knowledgeHistory(previous, session),
+          });
+          controller.signal.throwIfAborted();
+          if (!isCurrent()) throw Error('资料档案已切换，请重新提问');
+          const reply: ChatMessage = { role: 'assistant', knowledgeSession: session, knowledgeTurnId: question.knowledgeTurnId, ...result };
+          if (edit) {
+            const latest = knowledgeTurn.readChatMessages?.() ?? chatMessages;
+            if (!hasTarget(latest)) throw Error('原提问已不存在，请重新提问');
+            const stamped = timestampChatMessage(reply);
+            const removed = latest.slice(0, planningContextStart.current).filter(isTarget).length;
+            planningContextStart.current -= removed;
+            setChatMessages(current => {
+              if (!hasTarget(current)) return current;
+              return [...current.filter(message => !isTarget(message)), question, stamped];
+            });
+          } else {
+            appendChatMessage(setChatMessages, reply);
+          }
+          feedback.answer();
+        } catch (error) {
+          if (controller.signal.reason === 'stop-generation' && isCurrent()) {
+            if (!edit) setChatMessages(current => current.map(message => message === question
+              ? { ...message, knowledgeStopped: true } : message));
+            feedback.failed();
+            showNotice('已停止生成');
+            return;
+          }
+          if (!edit) setChatMessages(current => current.filter(message => message !== question));
+          feedback.failed();
+          const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : '请稍后重试';
+          showNotice(controller.signal.reason === 'timeout' ? '资料问答超时，请缩小检索范围后重试' : controller.signal.aborted ? '已取消资料问答' : `资料问答未完成，${detail}`);
+          // An inline editor owns its draft. Never duplicate it in the independent composer.
+          if (!edit?.inline && isCurrent() && (!controller.signal.aborted || controller.signal.reason === 'timeout')) {
+            setChatInput(current => current || text);
+          }
+        } finally {
+          clearTimeout(timeout);
+          providerRequest.current = null;
+          setCanCancelProvider(false);
+        }
+        return;
+      }
+
       const agentClock = () => new Date().toISOString();
       const readAgentContext = getAgentContext(agentClock);
       const turnIntent = routeConversationIntent(text, planningDialogue.current);
@@ -132,7 +231,7 @@ export async function sendAssistantTurn({
       let continuation: string | undefined;
       if (aiReady && !leavePlanning && (['support', 'advice', 'chat'].includes(turnIntent) || dialogue && turnIntent === 'unknown')) {
         const detail = await readDetail();
-        const history = nextMessages.slice(Math.max(planningContextStart.current, nextMessages.length - 12))
+        const history = nextMessages.slice(-12)
           .map(message => ({ role: message.role, text: chatMessageContext(message, message.text) }));
         const raw = await ask(JSON.stringify(history), conversationTurnInstructions(detail, turnIntent, dialogue));
         const result = parseConversationResult(raw, [text], [], requestDate, { intent: turnIntent, dialogue });
@@ -158,7 +257,7 @@ export async function sendAssistantTurn({
           unresolvedTarget: taskReferenceUnclear.current, pendingTask: taskCapture?.draft,
           pendingChoice: pendingTaskAction?.candidates.map(task => task.id), proposal: batchActions,
           dialogue: planningDialogue.current, responseDetail: detail,
-          history: nextMessages.slice(Math.max(planningContextStart.current, nextMessages.length - 12), -1).map(message => ({ role: message.role, text: chatMessageContext(message, message.text) })),
+          history: nextMessages.slice(-12, -1).map(message => ({ role: message.role, text: chatMessageContext(message, message.text) })),
           message: text,
         };
         const raw = await ask(JSON.stringify(facts), interpretationInstructions);
@@ -324,7 +423,7 @@ export async function sendAssistantTurn({
           } finally { proposalLock.current = false; }
         }
         if (agent.status === 'cancelled') {
-          planningContextStart.current = nextMessages.length;
+          planningContextStart.current = messages.length;
           setAiSchedulingTaskId(null);
           setProposalError('');
         }

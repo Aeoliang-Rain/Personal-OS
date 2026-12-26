@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { KnowledgeDatabase } from './knowledge-database';
 import { resolveKnowledgeFolder, scanKnowledgeFolder } from './knowledge-indexer';
 import { knowledgeFileType, type KnowledgeFileQuery } from '../contracts/knowledge-types';
@@ -7,6 +8,8 @@ import type { DocumentExecutor, ParserFile } from '../contracts/parser/document-
 import { ClassificationQueue } from './classification/classification-queue';
 import { createClassificationProvider } from './classification/classification-provider';
 import type { ClassificationAiConfig, ClassificationProvider, KnowledgeCategory } from '../contracts/classification/classification-types';
+import type { KnowledgeContextRequest, KnowledgeContextResult, KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
+import { checkKnowledgeContext, runKnowledgeTool } from './retrieval';
 import { SearchService } from './search/search-service';
 import { checkSearchSource } from './search/search-source';
 import type { KnowledgeSearchQuery } from '../contracts/search/search-types';
@@ -32,6 +35,7 @@ export class KnowledgeManager {
   private readonly database: KnowledgeDatabase;
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
+  private accessRevision = randomUUID();
   private closing: Promise<void> | null = null;
   private readonly parserQueue: ParserQueue;
   private readonly classificationQueue: ClassificationQueue;
@@ -81,18 +85,33 @@ export class KnowledgeManager {
     return result;
   }
 
-  addFolder(folderPath: string) {
-    return this.enqueue(async () => this.database.addFolder(await resolveKnowledgeFolder(folderPath)));
+  // Invalidate earlier results in the same synchronous step as the folder commit.
+  private commitFolderChange<T>(write: () => T): T {
+    const result = write();
+    this.accessRevision = randomUUID();
+    return result;
   }
-  removeFolder(id: string) { return this.enqueue(() => this.database.removeFolder(id)); }
-  setFolderEnabled(id: string, enabled: boolean) { return this.enqueue(() => this.database.setFolderEnabled(id, enabled)); }
+
+  addFolder(folderPath: string) {
+    return this.enqueue(async () => {
+      const resolved = await resolveKnowledgeFolder(folderPath);
+      return this.commitFolderChange(() => this.database.addFolder(resolved));
+    });
+  }
+  removeFolder(id: string) {
+    return this.enqueue(() => this.commitFolderChange(() => this.database.removeFolder(id)));
+  }
+  setFolderEnabled(id: string, enabled: boolean) {
+    return this.enqueue(() => this.commitFolderChange(() => this.database.setFolderEnabled(id, enabled)));
+  }
   scanFolder(id: string, options: { recognize?: boolean } = {}) {
     return this.enqueue(async () => {
       if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => key !== 'recognize') || typeof options.recognize !== 'undefined' && typeof options.recognize !== 'boolean') throw new Error('扫描参数无效');
       const folder = this.database.getFolder(id);
       if (!folder.enabled) throw new Error('该目录已暂停索引');
       const scan = await scanKnowledgeFolder(folder.path, id);
-      const updated = this.database.replaceFolderSnapshot(id, scan.files, new Date().toISOString(), scan.directories);
+      const updated = this.commitFolderChange(() =>
+        this.database.replaceFolderSnapshot(id, scan.files, new Date().toISOString(), scan.directories));
       if (options.recognize && !this.closed) this.scheduleRecognition(id);
       return { folder: updated,
         scannedFiles: scan.files.length, skippedLinks: scan.skippedLinks };
@@ -292,6 +311,23 @@ export class KnowledgeManager {
     }
       result.remaining = this.database.profiles.candidates(folderId, 1).total; return result;
     });
+  }
+  knowledgeTool(request: KnowledgeToolRequest): Promise<KnowledgeToolResult> {
+    // Serialize with folder rescans and enable/disable changes.
+    return this.enqueue(async () => {
+      const result = await runKnowledgeTool(request, this.database, this.searchService,
+        this.citationResolver, () => this.listKnowledgeCourses());
+      return { ...result, accessRevision: this.accessRevision };
+    });
+  }
+  checkKnowledgeContext(input: KnowledgeContextRequest): Promise<KnowledgeContextResult> {
+    return this.enqueue(async () => {
+      const result = await checkKnowledgeContext(input, this.database, this.citationResolver);
+      return { ...result, accessRevision: this.accessRevision };
+    });
+  }
+  assertAccessRevision(revision: unknown): void {
+    if (this.closed || revision !== this.accessRevision) throw new Error('资料库已变化，请重新提问。');
   }
   searchDocuments(options: KnowledgeSearchQuery) { return this.searchService.search(options); }
   createCitation(source: KnowledgeCitationSource) { return this.enqueue(() => this.citationResolver.createCitation(source)); }
