@@ -6,8 +6,9 @@ export async function requestAiJson(
   prompt: string,
   system?: string,
   signal?: AbortSignal,
+  knowledgeRevision?: string,
 ): Promise<string> {
   const messages = [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }];
-  const data = await requestChatCompletion({ ...config, messages, responseFormat: 'json', responseTokens: 4096 }, signal);
+  const data = await requestChatCompletion({ ...config, messages, knowledgeRevision, responseFormat: 'json', responseTokens: 4096 }, signal);
   return readConversationResponse(data);
 }

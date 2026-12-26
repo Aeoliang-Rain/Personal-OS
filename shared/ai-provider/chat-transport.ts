@@ -2,6 +2,8 @@ export type AiConfig = { endpoint: string; apiKey: string; model: string };
 type FunctionCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 type ChatRequest = AiConfig & {
   requestId?: string;
+  /** IPC only. Never include this value in the provider payload. */
+  knowledgeRevision?: string;
   messages: Array<{ role: string; content: string; tool_calls?: FunctionCall[]; tool_call_id?: string }>;
   tools?: Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }>;
   responseFormat?: 'json';
@@ -38,6 +40,7 @@ export async function requestChatCompletion(input: ChatRequest, signal?: AbortSi
     }
   }
 
+  if (input.knowledgeRevision !== undefined) throw new Error('无法核对资料库状态，请使用桌面端。');
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener('abort', cancel, { once: true });

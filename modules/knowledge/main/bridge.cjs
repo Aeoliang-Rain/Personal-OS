@@ -99,6 +99,10 @@ function registerKnowledgeBridge({
     handle(`qishi:knowledge:${name}`, (_event, ...args) => command(...args));
   }
   return {
+    assertAccessRevision: revision => {
+      if (!manager || closing) throw new Error('资料库已变化，请重新提问。');
+      manager.assertAccessRevision(revision);
+    },
     prepareAssignmentTask: id => getManager().prepareAssignmentTask(id),
     withAssignmentTaskSource: (source, commit) => getManager().withAssignmentTaskSource(source, commit),
     resolveAssignmentTask: source => getManager().resolveAssignmentTask(source),

@@ -6,6 +6,7 @@ export type ChatMessage = {
   createdAt?: string;
   // Only the final answer and local references survive. Never replay it into other scopes.
   knowledgeSession?: string;
+  knowledgeRevision?: string;
   citations?: KnowledgeAnswerCitation[];
 };
 

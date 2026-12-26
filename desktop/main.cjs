@@ -717,6 +717,9 @@ handleApplicationIpc('qishi:ai-chat', async (event, input) => {
     const base = config.endpoint.replace(/\/+$/, '');
     const target = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     timeout = setTimeout(() => controller.abort(), 180_000);
+    // Keep the last access check synchronous with dispatch, after the async config lookup.
+    controller.signal.throwIfAborted();
+    if (input.knowledgeRevision !== undefined) knowledge.assertAccessRevision(input.knowledgeRevision);
     const response = await net.fetch(target, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}) },

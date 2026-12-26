@@ -17,7 +17,7 @@ const withResults = ({ calls, content }) => [
 ];
 
 // Connect the real TypeScript adapter and Electron handlers with an in-memory provider.
-function fixture({ web = false } = {}) {
+function fixture({ web = false, knowledge } = {}) {
   const handlers = new Map(), sent = [], pending = [], requests = [], cancelled = [];
   const fetch = async (url, options) => {
     assert.equal(url, config.endpoint + '/chat/completions');
@@ -33,7 +33,8 @@ function fixture({ web = false } = {}) {
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), {
-    require: name => name === 'electron' ? electron : require(name),
+    require: name => name === 'electron' ? electron
+      : knowledge && name === './knowledge-bridge.cjs' ? { registerKnowledgeBridge: () => knowledge } : require(name),
     __dirname, process, Buffer, URL, AbortController, setTimeout, clearTimeout,
   });
   const event = { sender: {} };
@@ -159,3 +160,30 @@ void test('legacy text calls retain JSON options and reject a tool-only response
   await assert.rejects(desktop.aiChat({ ...config, messages, tools: [{ type: 'custom' }] }), /工具定义/);
   assert.equal(sent.length, 2);
 });
+
+for (const mode of ['native', 'json']) {
+  void test(mode + ': check access immediately before sending even when tools are closed', async () => {
+    let current = 'local-version-one';
+    const knowledge = {
+      assertAccessRevision(revision) { if (revision !== current) throw Error('资料库已变化，请重新提问。'); },
+    };
+    const { model, pending, sent } = fixture({ knowledge });
+    const invoke = model(mode);
+    const { signal } = new AbortController();
+    pending.push(result(answer), result(answer));
+    await invoke(messages, tools, signal, current);
+    const old = current;
+    current = 'local-version-two';
+    const history = [...messages, { role: 'assistant', content: '停用前取得的原文' }];
+    await assert.rejects(invoke(history, [], signal, old), /资料库已变化/);
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(JSON.stringify(sent), /停用前|local-version|knowledgeRevision/);
+  });
+
+  void test(mode + ': guarded requests never fall back to an unverified browser fetch', async () => {
+    const { model, pending, sent } = fixture({ web: true });
+    pending.push(result(answer));
+    await assert.rejects(model(mode)(messages, tools, new AbortController().signal, 'local-version'), /资料库/);
+    assert.equal(sent.length, 0);
+  });
+}

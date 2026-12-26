@@ -89,6 +89,21 @@ export type TurnPorts = {
   desktop?: Pick<NonNullable<Window['qishiDesktop']>, 'getPlanningMemoryContext' | 'rejectPlanProposal'>;
 };
 
+function completedKnowledgeHistory(messages: ChatMessage[], session: string) {
+  const history: Pick<ChatMessage, 'role' | 'text' | 'knowledgeRevision'>[] = [];
+  // Check adjacency before filtering sessions so unrelated turns cannot form a pair.
+  for (let i = 1; i < messages.length; i++) {
+    const question = messages[i - 1], answer = messages[i];
+    if (question.role !== 'user' || answer.role !== 'assistant'
+      || question.knowledgeSession !== session || answer.knowledgeSession !== session) continue;
+    history.push(
+      { role: question.role, text: question.text },
+      { role: answer.role, text: answer.text, knowledgeRevision: answer.knowledgeRevision },
+    );
+  }
+  return history;
+}
+
 export async function sendAssistantTurn({
   knowledgeTurn, chatInput, chatBusy, proposalBusy, chatMessages, setChatMessages,
   setChatInput, setChatBusy, characterReaction, providerRequest, setCanCancelProvider,
@@ -109,9 +124,10 @@ export async function sendAssistantTurn({
     if (!text || chatBusy || proposalBusy) return;
     const requestedAt = new Date();
     const requestDate = shanghaiClock(requestedAt).date;
-    const messages = [...chatMessages, timestampChatMessage({
+    const question = timestampChatMessage({
       role: 'user', text, ...(knowledgeTurn && { knowledgeSession: knowledgeTurn.session }),
-    }, requestedAt)];
+    }, requestedAt);
+    const messages = [...chatMessages, question];
     setChatMessages(messages);
     // Preserve absolute history indices for the planner even when scoped turns are interleaved.
     const nextMessages = messages.slice(planningContextStart.current).filter(message => !message.knowledgeSession);
@@ -136,23 +152,22 @@ export async function sendAssistantTurn({
         const controller = new AbortController();
         providerRequest.current = controller;
         setCanCancelProvider(true);
-        const previous = chatMessages.filter(message => message.knowledgeSession === session);
         const timeout = setTimeout(() => controller.abort('timeout'), 90_000);
         try {
           const result = await runKnowledgeAgent({
             ...ports, question: text, signal: controller.signal,
-            history: previous.slice(0, previous.findLastIndex(message => message.role === 'assistant') + 1)
-              .map(({ role, text }) => ({ role, text })),
+            history: completedKnowledgeHistory(chatMessages, session),
           });
           controller.signal.throwIfAborted();
           if (!isCurrent()) throw Error('资料档案已切换，请重新提问');
           appendChatMessage(setChatMessages, { role: 'assistant', knowledgeSession: session, ...result });
           feedback.answer();
         } catch (error) {
+          setChatMessages(current => current.filter(message => message !== question));
           feedback.failed();
           const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : '请稍后重试';
           showNotice(controller.signal.reason === 'timeout' ? '资料问答超时，请缩小检索范围后重试' : controller.signal.aborted ? '已取消资料问答' : `资料问答未完成，${detail}`);
-          setChatInput(current => current || text);
+          if (!controller.signal.aborted && isCurrent()) setChatInput(current => current || text);
         } finally {
           clearTimeout(timeout);
           providerRequest.current = null;

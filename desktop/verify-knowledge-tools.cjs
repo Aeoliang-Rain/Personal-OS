@@ -132,6 +132,82 @@ void test('unknown tools, arbitrary scope overrides, bad arguments and mismatche
     { queries: ['能带'], topK: 9 }, { queries: ['能带'], folderId: otherId }]) await assert.rejects(tool('knowledge_search', args));
 });
 
+void test('disabling a folder revokes prior catalog, search and read results even after re-enabling', async () => {
+  const catalog = await tool('knowledge_catalog', { limit: 8 });
+  const search = await tool('knowledge_search', { queries: ['比例尺'] });
+  const read = await tool('knowledge_read', {}, search.evidence[0].source);
+  assert.match(JSON.stringify(catalog.data), /地理/);
+  assert.match(read.evidence[0].text, /比例尺/);
+  const prior = [catalog, search, read];
+  for (const result of prior) {
+    assert.equal(typeof result.accessRevision, 'string');
+    assert.equal(result.accessRevision, catalog.accessRevision);
+    assert.equal('accessRevision' in result.data, false);
+    manager.assertAccessRevision(result.accessRevision);
+  }
+  const checkRevoked = () => {
+    for (const result of prior) {
+      assert.throws(() => manager.assertAccessRevision(result.accessRevision), /资料库已变化，请重新提问。/);
+    }
+  };
+  let remaining;
+  await manager.setFolderEnabled(otherId, false);
+  try {
+    remaining = await tool('knowledge_catalog', { limit: 8 });
+    assert.equal(remaining.data.total, 3);
+    assert.doesNotMatch(JSON.stringify(remaining.data), /地理|a2\.txt|已停用|private/);
+    assert.equal((await tool('knowledge_search', { queries: ['比例尺'] })).data.count, 0);
+    assert.equal((await tool('knowledge_search', { queries: ['半导体'] })).data.count, 1);
+    await assert.rejects(tool('knowledge_read', {}, search.evidence[0].source), /失效/);
+    assert.notEqual(remaining.accessRevision, catalog.accessRevision);
+    checkRevoked();
+    manager.assertAccessRevision(remaining.accessRevision);
+  } finally {
+    await manager.setFolderEnabled(otherId, true);
+  }
+  checkRevoked();
+  const restored = await tool('knowledge_search', { queries: ['比例尺'] });
+  assert.equal(restored.data.count, 1);
+  manager.assertAccessRevision(restored.accessRevision);
+  assert.throws(() => manager.assertAccessRevision(remaining.accessRevision), /资料库已变化/);
+});
+
+void test('folder writes rotate the tool revision and a reopened database rejects old results', async () => {
+  const { KnowledgeManager } = require(path.join(runtime, 'knowledge-core.cjs'));
+  const filename = path.join(root, 'lifecycle.sqlite');
+  const dir = path.join(root, 'lifecycle');
+  fs.mkdirSync(dir);
+  const first = new KnowledgeManager(filename);
+  const revision = async () => (await first.knowledgeTool({ name: 'knowledge_catalog', args: {} })).accessRevision;
+  let last;
+  try {
+    const empty = await revision();
+    const { id } = await first.addFolder(dir);
+    const added = await revision();
+    await first.scanFolder(id);
+    const scanned = await revision();
+    await first.removeFolder(id);
+    last = await revision();
+    await assert.rejects(first.removeFolder(id));
+    for (const stale of [empty, added, scanned, undefined, null, '', 1]) {
+      assert.throws(() => first.assertAccessRevision(stale), /资料库已变化/);
+    }
+    assert.equal(new Set([empty, added, scanned, last]).size, 4);
+    first.assertAccessRevision(last);
+  } finally {
+    await first.close();
+  }
+  assert.throws(() => first.assertAccessRevision(last), /资料库已变化/);
+  const reopened = new KnowledgeManager(filename);
+  try {
+    assert.throws(() => reopened.assertAccessRevision(last), /资料库已变化/);
+    const current = await reopened.knowledgeTool({ name: 'knowledge_catalog', args: {} });
+    reopened.assertAccessRevision(current.accessRevision);
+  } finally {
+    await reopened.close();
+  }
+});
+
 void test('a live duplicate remains usable, an offline or disabled copy cannot replace a stale source', async () => {
   const { source } = (await tool('knowledge_search', { queries: ['半导体'] })).evidence[0];
   const original = path.join(root, '数学', 'z.txt');

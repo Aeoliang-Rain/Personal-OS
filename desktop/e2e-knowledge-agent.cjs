@@ -8,6 +8,7 @@ const { electronExecutable } = require('./dev-runtime.cjs');
 function provider() {
   const { net } = require('electron');
   global.requests = [];
+  global.noticeRequest = Promise.withResolvers();
   net.fetch = async (url, options) => {
     if (url !== 'https://fixture.invalid/v1/chat/completions') throw Error('Unexpected model endpoint');
     const payload = JSON.parse(options.body);
@@ -24,6 +25,13 @@ function provider() {
       case 5: return respond({ content: JSON.stringify({ calls: [{ name: 'knowledge_search', arguments: { queries: ['交付要求'] } }] }) });
       case 6: return respond({ content: JSON.stringify({ answer: '已找到相关要求。[E1]', citations: ['E1'] }) });
       case 7: return respond({ content: JSON.stringify({ intent: 'chat', reply: '普通对话已恢复', actions: [] }) });
+      case 8: return call('notice', 'knowledge_search', { queries: ['交付时间'] });
+      case 9:
+        await new Promise(resolve => {
+          global.resumeNotice = resolve;
+          global.noticeRequest.resolve(payload);
+        });
+        return call('next', 'knowledge_catalog', { keyword: '作业' });
       default: throw Error('Unexpected extra request');
     }
   };
@@ -71,15 +79,18 @@ async function verify() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.waitForFunction(() => !!window.qishiDesktop?.knowledge?.knowledgeTool);
-    await page.evaluate(async () => {
+    const [, noticeFolderId] = await page.evaluate(async () => {
       const { knowledge, saveAiConfig } = window.qishiDesktop;
       await saveAiConfig({ endpoint: 'https://fixture.invalid/v1', model: 'synthetic', apiKey: '' });
+      const ids = [];
       for (let index = 0; index < 2; index++) {
         const { id } = await knowledge.addFolder();
+        ids.push(id);
         await knowledge.scanFolder(id);
         const file = (await knowledge.listFiles({ folderId: id })).files[0];
         await knowledge.parseFile(file.hash);
       }
+      return ids;
     });
     await page.waitForFunction(async () => (await window.qishiDesktop.knowledge.getSearchIndexInfo()).parsedFiles === 2);
     const button = name => page.getByRole('button', { name, exact: true });
@@ -130,8 +141,27 @@ async function verify() {
     await source.click();
     await page.getByText('原文已变化或暂时无法访问，请检查来源并重新检索。').waitFor();
     assert.equal(await page.locator('.answer-sources blockquote').count(), 0);
+
+    // The first search result is already at the provider when the folder is disabled.
+    await button('问资料').click();
+    await send('课堂通知的交付时间是什么？');
+    await button('取消请求').waitFor();
+    const pending = await application.evaluate(async () => {
+      const timeout = setTimeout(() => global.noticeRequest.reject(Error('Missing notice search result')), 12000);
+      try { return await global.noticeRequest.promise; }
+      finally { clearTimeout(timeout); }
+    });
+    assert.equal(pending.messages.at(-1).tool_call_id, 'notice');
+    assert.match(pending.messages.at(-1).content, /交付时间为周三/);
+    const paused = await page.evaluate(id => window.qishiDesktop.knowledge.setFolderEnabled(id, false), noticeFolderId);
+    assert.equal(paused.enabled, false);
+    await application.evaluate(() => global.resumeNotice());
+    await button('取消请求').waitFor({ state: 'hidden' });
+    const afterPause = await application.evaluate(() => global.requests.slice(9));
+    assert.doesNotMatch(JSON.stringify(afterPause), /交付时间为周三/, 'A disabled source was replayed in a later model request');
+    assert.equal(afterPause.length, 0, 'A folder change should end the in-flight turn');
     assert.deepEqual(errors, []);
-    console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data and isolated ordinary chat');
+    console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat and mid-turn folder disablement');
   } finally {
     await application?.close();
     fs.rmSync(root, { recursive: true, force: true });

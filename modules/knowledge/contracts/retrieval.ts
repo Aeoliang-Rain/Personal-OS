@@ -8,6 +8,8 @@ export interface KnowledgeToolRequest {
 }
 
 export interface KnowledgeToolResult {
+  /** Local only. The main process rechecks this revision before sending tool data. */
+  accessRevision: string;
   data: Record<string, unknown>;
   /** The host keeps source locally and substitutes a short per-turn reference. */
   evidence: Array<{ source: KnowledgeCitationSource; text: string; title: string }>;

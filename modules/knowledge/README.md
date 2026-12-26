@@ -32,4 +32,6 @@ Assistant 通过 `KnowledgeDesktopApi.knowledgeTool` 调用主进程的 `qishi:k
 
 宿主只向模型传入概览、标题、页码、摘录及临时编号。原始文件身份与定位信息保留在本地。回答采用的引用由宿主调用 `createCitation(source)` 再次核验后保存。任一已启用目录中的相同内容副本均可作为来源，暂停目录中的副本不参与核验。无存储格式变更。
 
+每次调用的结果都带有本地字段 `accessRevision`。主进程发送资料上下文前会核对这个版本，模型看不到它。添加、移除、启停或重扫任一目录成功后，以及资料服务重启后，整个知识库的旧结果都会失效。即使重新启用了同一个目录，也需要重新检索。
+
 使用 `node --test desktop/verify-knowledge-tools.cjs` 在临时目录验证 SQLite 检索、跨目录排序、停用与失效来源及引用定位。

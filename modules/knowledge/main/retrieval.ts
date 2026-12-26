@@ -35,6 +35,7 @@ function label(value: string | null, fallback: string) {
   return value.trim().slice(0, 100);
 }
 
+type RetrievalResult = Omit<KnowledgeToolResult, 'accessRevision'>;
 type Entry = { title: string; course: string; category: string; searchable: boolean };
 
 function selectFiles(db: KnowledgeDatabase, folders: KnowledgeFolder[], courses: KnowledgeCourse[], args: KnowledgeToolRequest['args']) {
@@ -55,7 +56,7 @@ function selectFiles(db: KnowledgeDatabase, folders: KnowledgeFolder[], courses:
   return files;
 }
 
-function catalog(entries: Entry[], args: KnowledgeToolRequest['args']): KnowledgeToolResult {
+function catalog(entries: Entry[], args: KnowledgeToolRequest['args']): RetrievalResult {
   const max = limit(args.limit, 5, 10);
   const counts = (key: 'course' | 'category') => {
     const groups = new Map<string, number>();
@@ -72,7 +73,7 @@ function catalog(entries: Entry[], args: KnowledgeToolRequest['args']): Knowledg
 }
 
 async function search(service: SearchService, resolver: KnowledgeCitationResolver, folderIds: string[],
-  args: KnowledgeToolRequest['args'], files?: Map<string, Entry>): Promise<KnowledgeToolResult> {
+  args: KnowledgeToolRequest['args'], files?: Map<string, Entry>): Promise<RetrievalResult> {
   const topK = limit(args.topK, 5, 8);
   if (!Array.isArray(args.queries) || args.queries.length < 1 || args.queries.length > 3) invalid();
   const queries = new Set<string>();
@@ -111,7 +112,7 @@ async function search(service: SearchService, resolver: KnowledgeCitationResolve
 }
 
 async function read(db: KnowledgeDatabase, resolver: KnowledgeCitationResolver,
-  source: KnowledgeCitationSource | undefined, args: KnowledgeToolRequest['args']): Promise<KnowledgeToolResult> {
+  source: KnowledgeCitationSource | undefined, args: KnowledgeToolRequest['args']): Promise<RetrievalResult> {
   const { direction = 'around' } = args;
   const size = limit(args.maxCharacters, 720, 1200);
   if (!isCitationSource(source) || (direction !== 'around' && direction !== 'before' && direction !== 'after')) invalid();
@@ -135,7 +136,7 @@ async function read(db: KnowledgeDatabase, resolver: KnowledgeCitationResolver,
 }
 
 export async function runKnowledgeTool(request: KnowledgeToolRequest, db: KnowledgeDatabase, service: SearchService,
-  resolver: KnowledgeCitationResolver, getCourses: () => Promise<KnowledgeCourse[]>): Promise<KnowledgeToolResult> {
+  resolver: KnowledgeCitationResolver, getCourses: () => Promise<KnowledgeCourse[]>): Promise<RetrievalResult> {
   keys(request, ['name', 'args', 'source']);
   const { name, args, source } = request;
   if (name === 'knowledge_read') {
