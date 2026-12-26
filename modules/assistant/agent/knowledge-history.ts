@@ -1,15 +1,16 @@
 import type { AgentMessage } from '../../../shared/ai-provider/agent-model';
 import type { KnowledgeContextResult } from '../../knowledge';
 
-export type KnowledgeHistoryItem = {
-  role: 'assistant' | 'user';
+type HistoryQuestion = { role: 'user'; text: string; knowledgeStopped?: boolean };
+type HistoryReply = {
+  role: 'assistant';
   text: string;
   knowledgeRevision?: string;
-  knowledgeStopped?: boolean;
   citations?: { citationId: string; title: string }[];
 };
+export type KnowledgeHistoryItem = HistoryQuestion | HistoryReply;
 
-type Exchange = { question: KnowledgeHistoryItem; reply?: KnowledgeHistoryItem };
+type Exchange = { question: HistoryQuestion; reply?: HistoryReply };
 
 // Bound the local checks as well as the model input to three turns and eight citations per turn.
 export function recentExchanges(history: readonly KnowledgeHistoryItem[]) {
@@ -30,27 +31,28 @@ export function recentExchanges(history: readonly KnowledgeHistoryItem[]) {
   return { exchanges, citationIds };
 }
 
+const unavailable = '上次回答已省略，需要时请按当前资料重新核对。';
+
 export function verifiedHistory(exchanges: Exchange[], check: KnowledgeContextResult) {
   const live = new Map(check.validCitations.map(item => [item.citationId, item]));
   const messages: AgentMessage[] = [];
   for (const { question, reply } of exchanges) {
-    let content: string;
+    // The user's own words belong to the conversation. Only the reply depends on sources.
+    let content = unavailable;
     if (!reply) {
-      if (question.knowledgeRevision !== undefined && question.knowledgeRevision !== check.accessRevision) continue;
       content = '已停止生成。';
     } else if (reply.citations?.length) {
       const fragments = reply.citations.flatMap(({ citationId }) => {
         const current = live.get(citationId);
         return current ? [current.text] : [];
       });
-      if (!fragments.length) continue;
       // A valid duplicate may have a new filename. Old prose can mention the retired one.
       const intact = fragments.length === reply.citations.length
         && reply.citations.every(({ citationId, title }) => live.get(citationId)?.title === title);
-      content = intact ? reply.text : '上次回答的来源有变化。仍可核对的原文如下。\n' + fragments.join('\n');
-    } else {
+      if (intact) content = reply.text;
+      else if (fragments.length) content = '上次回答的来源有变化。仍可核对的原文如下。\n' + fragments.join('\n');
+    } else if (reply.knowledgeRevision === check.accessRevision) {
       // Uncited catalog statistics are only valid for the original snapshot.
-      if (reply.knowledgeRevision !== check.accessRevision) continue;
       content = reply.text;
     }
     messages.push({ role: 'user', content: question.text.slice(0, 1500) },

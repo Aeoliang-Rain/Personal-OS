@@ -234,7 +234,9 @@ void test('overview counts are computed locally and never include extra model cl
   assert.equal(fixture.calls.length, 1);
 });
 
-void test('history includes only current completed exchanges and the revision stays local on every round', async () => {
+const unavailable = '上次回答已省略，需要时请按当前资料重新核对。';
+
+void test('history keeps user questions, omits stale or unversioned catalog answers and keeps revisions local', async () => {
   const fixture = mock([invoke(search('a')), answer('包含结果分析。[E1]', 'E1')]);
   fixture.options.history = [
     { role: 'user', text: '旧提问' }, { role: 'assistant', text: '停用目录的原文', knowledgeRevision: 'old' },
@@ -242,7 +244,11 @@ void test('history includes only current completed exchanges and the revision st
     { role: 'user', text: '本次提问' }, { role: 'assistant', text: '当前目录内容', knowledgeRevision: accessRevision },
   ];
   const result = await fixture.run();
-  assert.deepEqual(fixture.turns[0].messages.slice(1, -1).map(m => m.content), ['本次提问', '当前目录内容']);
+  assert.deepEqual(fixture.turns[0].messages.slice(1, -1).map(m => m.content),
+    ['旧提问', unavailable, '未标记提问', unavailable, '本次提问', '当前目录内容']);
+  for (const turn of fixture.turns) {
+    assert.doesNotMatch(JSON.stringify(turn.messages), /停用目录的原文|旧版回答|private-revision/);
+  }
   assert.deepEqual(fixture.revisions, [accessRevision, accessRevision]);
   assert.equal(result.knowledgeRevision, accessRevision);
 });
@@ -290,20 +296,23 @@ void test('filter prior answers by live citations, retaining verified excerpts f
   await fixture.run();
   const history = fixture.turns[0].messages.slice(1, -1);
   assert.deepEqual(checks, [{ citationIds: ['live', 'disabled'], sources: [] }]);
-  assert.deepEqual(history.slice(0, 3).map(m => m.content), ['先前问题', '有效的历史回答。[E1]', '混合提问']);
-  assert.match(history[3].content, /当前可核对的片段/);
-  assert.doesNotMatch(JSON.stringify(history), /停用提问|不再提供|交织|disabled|live/);
+  assert.deepEqual(history.filter(m => m.role === 'user').map(m => m.content), ['先前问题', '停用提问', '混合提问']);
+  assert.deepEqual(history.slice(0, 5).map(m => m.content), ['先前问题', '有效的历史回答。[E1]', '停用提问', unavailable, '混合提问']);
+  assert.match(history[5].content, /当前可核对的片段/);
+  assert.doesNotMatch(JSON.stringify(history), /不再提供|交织|disabled|live/);
 });
 
-void test('recheck even same-version history and drop only the invalid exchange', async () => {
+void test('recheck same-version history and exclude the unavailable answer while retaining its question', async () => {
   const fixture = mock([answer('@count')]);
   fixture.options.history = [
-    { role: 'user', text: '无效问题' }, { role: 'assistant', text: '索引外原文', citations: [{ citationId: 'missing', title: '标题' }], knowledgeRevision: accessRevision },
+    { role: 'user', text: '无效问题' }, { role: 'assistant', text: '索引外原文', citations: [{ citationId: 'missing', title: '原资料标题' }], knowledgeRevision: accessRevision },
     { role: 'user', text: '目录统计' }, { role: 'assistant', text: '共一份资料。', knowledgeRevision: accessRevision },
   ];
   fixture.options.knowledge.checkKnowledgeContext = async () => ({ accessRevision, validCitations: [], sourceTitles: [] });
   await fixture.run();
-  assert.deepEqual(fixture.turns[0].messages.slice(1, -1).map(m => m.content), ['目录统计', '共一份资料。']);
+  assert.deepEqual(fixture.turns[0].messages.slice(1, -1).map(m => m.content),
+    ['无效问题', unavailable, '目录统计', '共一份资料。']);
+  assert.doesNotMatch(JSON.stringify(fixture.turns[0].messages), /索引外原文|missing|原资料标题/);
 });
 
 void test('rebuild a multi-step turn from live excerpts and refreshed catalog without replaying old tool arguments', async () => {

@@ -11,6 +11,7 @@ function provider() {
   global.noticeRequest = Promise.withResolvers();
   global.stopRequest = Promise.withResolvers();
   global.generationStopped = Promise.withResolvers();
+  global.editRequest = Promise.withResolvers();
   net.fetch = async (url, options) => {
     if (url !== 'https://fixture.invalid/v1/chat/completions') throw Error('Unexpected model endpoint');
     const payload = JSON.parse(options.body);
@@ -53,6 +54,13 @@ function provider() {
       case 14: return call('assignment', 'knowledge_search', { queries: ['交付要求'] });
       case 15: return respond({ content: JSON.stringify({ answer: '已核对作业说明中的交付要求。[E1]', citations: ['E1'] }) });
       case 16: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
+      case 17:
+        await new Promise(resolve => {
+          global.failEdit = resolve;
+          global.editRequest.resolve(payload);
+        });
+        throw Error('合成网络故障');
+      case 18: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
       default: throw Error('Unexpected extra request');
     }
   };
@@ -292,6 +300,67 @@ async function verify() {
     assert.ok(last.some(message => message.role === 'assistant' && message.content.includes('已核对作业说明中的交付要求')));
     assert.doesNotMatch(JSON.stringify(last), /课堂通知|交付时间为周三/);
     assert.equal((await savedHistory()).at(-1).text, countReply);
+
+    // A replacement may exclude its target from the model, but only a successful reply can replace it locally.
+    const baseline = await savedHistory();
+    const target = baseline.at(-4), oldAnswer = baseline.at(-3);
+    assert.equal(target.text, assignmentQuestion);
+    assert.equal(oldAnswer.knowledgeTurnId, target.knowledgeTurnId);
+    assert.equal(oldAnswer.text, '已核对作业说明中的交付要求。[E1]');
+    assert.ok(oldAnswer.citations[0].citationId);
+    const originalAnswer = page.locator('.chat-message.assistant').filter({ hasText: oldAnswer.text });
+    const originalSource = originalAnswer.locator('.answer-sources button').filter({ hasText: '[E1]' });
+    const composer = page.getByLabel('AI 消息', { exact: true });
+    const independentDraft = '独立草稿，稍后再发送';
+    const editedQuestion = '重新统计当前启用的资料总数';
+    await composer.fill(independentDraft);
+    await userRow(assignmentQuestion).getByRole('button', { name: '编辑', exact: true }).click();
+    await editor.fill(editedQuestion);
+    await button('重新发送').click();
+    const failedAttempt = await waitForProvider('editRequest');
+    const duringEdit = await savedHistory();
+    const visibleWhilePending = await originalSource.isVisible();
+    const pendingDrafts = await editor.evaluateAll(fields => fields.map(field => field.value));
+    const pendingComposer = await composer.inputValue();
+    await application.evaluate(() => global.failEdit());
+    await button('停止生成').waitFor({ state: 'hidden' });
+
+    function checkEditRequest(messages) {
+      assert.equal(JSON.parse(messages.at(-1).content).question, editedQuestion);
+      assert.ok(messages.slice(1, -1).some(message => message.role === 'user' && message.content.includes(followUp)));
+      const sent = JSON.stringify(messages);
+      assert.ok(!sent.includes(assignmentQuestion) && !sent.includes(oldAnswer.text));
+      assert.ok(!sent.includes(independentDraft) && !sent.includes(oldAnswer.citations[0].citationId));
+    }
+    checkEditRequest(failedAttempt.messages);
+    assert.deepEqual(duringEdit, baseline, 'An in-flight edit must not remove the saved exchange or its citation');
+    assert.equal(visibleWhilePending, true);
+    assert.deepEqual(pendingDrafts, [editedQuestion]);
+    assert.equal(pendingComposer, independentDraft);
+    assert.deepEqual(await savedHistory(), baseline, 'A failed request must preserve the original transcript');
+    assert.equal(await composer.inputValue(), independentDraft);
+    assert.equal(await editor.inputValue(), editedQuestion);
+    await originalSource.click();
+    await originalAnswer.locator('blockquote').filter({ hasText: '交付要求' }).waitFor();
+
+    // A folder change invalidates the old count, not the user's own follow-up.
+    assert.equal((await setNoticeEnabled(true)).enabled, true);
+    await button('重新发送').click();
+    const freshCount = '资料库中有2份资料。';
+    await page.waitForFunction(async text => (await window.qishiDesktop.loadState()).chatHistory?.at(-1)?.text === text, freshCount);
+    const attempts = await application.evaluate(() => global.requests.slice(16));
+    assert.equal(attempts.length, 2);
+    const retry = attempts[1].messages;
+    checkEditRequest(retry);
+    assert.equal(JSON.parse(retry.at(-1).content).overview.data.total, 2);
+    assert.ok(!JSON.stringify(retry.slice(1, -1)).includes(countReply));
+    const committed = await savedHistory();
+    assert.deepEqual(committed.slice(0, -2), baseline.filter(item => item.knowledgeTurnId !== target.knowledgeTurnId));
+    assert.deepEqual(committed.slice(-2).map(item => item.text), [editedQuestion, freshCount]);
+    assert.equal(await userRow(assignmentQuestion).count(), 0);
+    assert.equal(await originalAnswer.count(), 0);
+    assert.equal(await editor.count(), 0);
+    assert.equal(await composer.inputValue(), independentDraft);
     assert.deepEqual(errors, []);
     console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat, mid-turn folder disablement, stop/continue and edit/resend');
   } finally {

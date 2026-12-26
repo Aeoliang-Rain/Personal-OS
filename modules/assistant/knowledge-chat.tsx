@@ -68,18 +68,18 @@ export function KnowledgeQuestion({ text, busy, onResend }: KnowledgeQuestionPro
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
-    setDraft(null);
+    if (!busy) setDraft(null);
   }
 
   return <div className="knowledge-editor">
     <textarea ref={focusQuestionEditor} aria-label="编辑提问" aria-invalid={tooLong} rows={3}
-      value={draft} onKeyDown={cancelOnEscape} onChange={event => setDraft(event.target.value)} />
+      value={draft} readOnly={busy} onKeyDown={cancelOnEscape} onChange={event => setDraft(event.target.value)} />
     {tooLong && <small role="alert">请将问题缩短到 6000 个字符以内。</small>}
     <div className="knowledge-editor-actions">
-      <button type="button" onKeyDown={cancelOnEscape} onClick={() => setDraft(null)}>取消编辑</button>
+      <button type="button" disabled={busy} onKeyDown={cancelOnEscape} onClick={() => setDraft(null)}>取消编辑</button>
       <button type="button" onKeyDown={cancelOnEscape} disabled={!canSend} onClick={() => {
         if (!canSend) return;
-        setDraft(null);
+        // The replacement gets a new turn key on success. Keep this editor for retries.
         onResend(question);
       }}>重新发送</button>
     </div>

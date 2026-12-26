@@ -7,7 +7,6 @@ import { knowledgeTools, prepareTool } from './knowledge-tools';
 export type KnowledgeAgentOptions = {
   question: string;
   history: readonly KnowledgeHistoryItem[];
-  onRevision?: (revision: string) => void;
   model: AgentModel;
   knowledge: Pick<KnowledgeDesktopApi, 'knowledgeTool' | 'createCitation' | 'checkKnowledgeContext'>;
   signal: AbortSignal;
@@ -138,7 +137,6 @@ export async function runKnowledgeAgent(options: KnowledgeAgentOptions): Promise
     if (typeof result.accessRevision !== 'string' || !result.accessRevision) throw new KnowledgeContextChangedError();
     if (initial) {
       knowledgeRevision = result.accessRevision;
-      options.onRevision?.(knowledgeRevision);
     } else if (result.accessRevision !== knowledgeRevision) {
       mixedRevisions = true;
     }

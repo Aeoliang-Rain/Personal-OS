@@ -1,7 +1,7 @@
 /* oxlint-disable jsx-a11y/label-has-associated-control, jsx-a11y/no-autofocus -- Form labels wrap custom input components; modal autofocus is intentional. */
 'use client';
 
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties, type SubmitEvent } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type SubmitEvent } from 'react';
 import { compareMaterialNames, matchesMaterialName, sortMaterials, type MaterialSort } from '@/modules/knowledge';
 import { holidayPeriods, holidaySource } from '@/lib/china-holidays';
 import { flushSync } from 'react-dom';
@@ -374,6 +374,8 @@ export default function Home() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     { role: 'assistant', text: initialChatWelcome },
   ]);
+  const latestChatMessages = useRef(chatMessages);
+  useLayoutEffect(() => { latestChatMessages.current = chatMessages; }, [chatMessages]);
   // A saved copy of the default welcome is still a placeholder, not a conversation.
   const isInitialChat = chatMessages.length === 0 || (
     chatMessages.length === 1 && chatMessages[0].role === 'assistant' && chatMessages[0].text === initialChatWelcome
@@ -1528,7 +1530,8 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
     }
     return sendAssistantTurn({
       knowledgeTurn: session && desktop?.knowledge ? {
-        session: session.id, knowledge: desktop.knowledge, edit,
+        session: session.id, knowledge: desktop.knowledge, edit: edit && { ...edit, inline: true },
+        readChatMessages: () => latestChatMessages.current,
         isCurrent: () => profileGeneration.current === profile && !backupImportLock.current,
         model: createAgentModel(aiConfig, session.mode), onProgress: setKnowledgeProgress,
       } : undefined,

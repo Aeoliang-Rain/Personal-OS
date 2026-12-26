@@ -39,7 +39,7 @@ function fixture(chatMessages = []) {
       appendChatMessage: (set, message) => set(current => [...current, message]),
       characterReaction: { startRequest: () => ({ answer() {}, failed() {} }) },
       knowledgeTurn: {
-        session, isCurrent: () => controls.current, onProgress() {},
+        session, isCurrent: () => controls.current, readChatMessages: () => state.chatMessages, onProgress() {},
         edit: edit && { turnId: edit.knowledgeTurnId, text },
         knowledge: {
           checkKnowledgeContext: controls.check,
@@ -133,13 +133,34 @@ void test('stopping while the catalog is pending preserves just the question and
   assert.deepEqual(prior(requests[0]), ['等待目录中', '已停止生成。']);
 });
 
-void test('a stopped question never brings back history from a different directory revision or profile', async () => {
+void test('stopping before the catalog returns keeps the user question across revisions without any previous source data', async () => {
+  const { send, requests, state, controls } = fixture();
+  controls.stopBeforeCatalog = true;
+  await send('我的问题还没回答');
+  assert.equal(requests.length, 0);
+  assert.equal(state.chatMessages[0].knowledgeRevision, undefined);
+  assert.equal(state.chatMessages[0].knowledgeStopped, true);
+  controls.stopBeforeCatalog = false;
+  controls.revision = 'other-directory';
+  await send('无关的新问题');
+  assert.equal(asked(requests[0]), '无关的新问题');
+  assert.deepEqual(requests[0].slice(1, -1), [
+    { role: 'user', content: '我的问题还没回答' }, { role: 'assistant', content: '已停止生成。' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(requests[0]), /test-revision|other-directory/);
+});
+
+void test('stopped questions are scoped to the session and profile, independently of the directory revision', async () => {
   const { send, requests, state, controls } = fixture();
   await send('版本一', stop);
-  assert.equal(state.chatMessages[0].knowledgeRevision, revision);
+  assert.equal(state.chatMessages[0].knowledgeRevision, undefined);
+  // A previous app version may already have written a revision on a user message.
+  state.chatMessages[0].knowledgeRevision = revision;
+  state.chatMessages.push({ ...state.chatMessages[0], knowledgeSession: 'other', text: '其他会话' });
   controls.revision = 'next-version';
   await send('继续');
-  assert.deepEqual(prior(requests.at(-1)), []);
+  assert.deepEqual(prior(requests.at(-1)), ['版本一', '已停止生成。']);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /其他会话|test-revision|next-version/);
   await send('旧档案', controller => { controls.current = false; stop(controller); });
   assert.ok(!state.chatMessages.some(item => item.text === '旧档案'));
 });
@@ -158,7 +179,7 @@ void test('editing a stopped question removes both its text and stop marker befo
 });
 
 void test('edit and resend removes exactly one exchange, its citation and saved context despite identical text', async () => {
-  const { send, requests, state, planningContextStart } = fixture();
+  const { send, requests, state, planningContextStart, controls } = fixture();
   await send(question);
   const [target, old] = state.chatMessages;
   old.text = '被替换的回复';
@@ -169,9 +190,19 @@ void test('edit and resend removes exactly one exchange, its citation and saved 
   await send(question);
   const keep = state.chatMessages.slice(2);
   state.chatInput = '不要覆盖当前草稿';
+  const original = structuredClone(state.chatMessages);
+  const checks = [];
+  controls.check = async input => {
+    checks.push(structuredClone(input));
+    return { accessRevision: revision, validCitations: [], sourceTitles: [] };
+  };
+  let pending;
   await send('修改后的问题', () => {
-    assert.doesNotMatch(JSON.stringify(state.chatMessages), /被替换的回复|old-citation/);
+    pending = structuredClone({ history: state.chatMessages, boundary: planningContextStart.current });
   }, target);
+  assert.deepEqual(pending, { history: original, boundary: 3 });
+  assert.deepEqual(checks, [{ citationIds: [], sources: [] }]);
+  assert.doesNotMatch(JSON.stringify(requests[2]), /被替换的回复|old-citation/);
   assert.equal(asked(requests[2]), '修改后的问题');
   assert.deepEqual(prior(requests[2]), [question, answer]);
   assert.deepEqual(state.chatMessages.slice(0, 3), keep);
@@ -180,6 +211,74 @@ void test('edit and resend removes exactly one exchange, its citation and saved 
   await send('下一轮');
   assert.deepEqual(prior(requests[3]), [question, answer, '修改后的问题', answer]);
   assert.doesNotMatch(JSON.stringify(state.chatMessages), /被替换的回复|old-citation/);
+});
+
+function citedTurn() {
+  const link = { knowledgeSession: session, knowledgeTurnId: 'original-turn' };
+  return [
+    { ...link, role: 'user', text: '原问题' },
+    { ...link, role: 'assistant', text: '原回答。[E1]', knowledgeRevision: revision,
+      citations: [{ id: 'E1', citationId: 'original-ref', title: '原资料', page: 1 }] },
+  ];
+}
+
+for (const { name, fail, notice } of [
+  { name: 'network error', fail: () => { throw Error('连接失败'); }, notice: /连接失败/ },
+  { name: 'timeout', fail: controller => controller.abort('timeout'), notice: /超时/ },
+]) {
+  void test(`edit and resend on ${name} keeps the original turn, citations, draft and planning boundary until retry succeeds`, async () => {
+    const { state, requests, notices, send, planningContextStart } = fixture(citedTurn());
+    const target = state.chatMessages[0];
+    planningContextStart.current = 2;
+    let pending;
+    await send('编辑草稿', controller => {
+      pending = structuredClone(state.chatMessages);
+      fail(controller);
+    }, target);
+    assert.deepEqual(pending, citedTurn());
+    assert.deepEqual(state.chatMessages, citedTurn());
+    assert.equal(planningContextStart.current, 2);
+    assert.equal(state.chatInput, '编辑草稿');
+    assert.equal(state.chatBusy, false);
+    assert.match(notices[0], notice);
+    assert.deepEqual(prior(requests[0]), []);
+    assert.equal(asked(requests[0]), '编辑草稿');
+    state.chatInput = '独立草稿';
+    const extra = { role: 'assistant', text: '等待期间到达的消息' };
+    await send('编辑草稿', () => { state.chatMessages = [...state.chatMessages, extra]; }, target);
+    assert.deepEqual(prior(requests[1]), []);
+    assert.deepEqual(state.chatMessages.map(item => item.text), [extra.text, '编辑草稿', answer]);
+    assert.equal(state.chatMessages[1].knowledgeTurnId, state.chatMessages[2].knowledgeTurnId);
+    assert.notEqual(state.chatMessages[1].knowledgeTurnId, target.knowledgeTurnId);
+    assert.ok(state.chatMessages[2].createdAt);
+    assert.equal(planningContextStart.current, 0);
+    assert.equal(state.chatInput, '独立草稿');
+  });
+}
+
+void test('stopping a replacement or switching profiles cannot commit a partial edit', async () => {
+  for (const switchProfile of [false, true]) {
+    const { state, controls, send, planningContextStart } = fixture(citedTurn());
+    planningContextStart.current = 2;
+    state.chatInput = '独立草稿';
+    await send('修改原问题', controller => {
+      if (switchProfile) controls.current = false;
+      else stop(controller);
+    }, state.chatMessages[0]);
+    assert.deepEqual(state.chatMessages, citedTurn());
+    assert.equal(planningContextStart.current, 2);
+    assert.equal(state.chatInput, '独立草稿');
+  }
+});
+
+void test('a late replacement cannot resurrect a removed target or move the new transcript’s planning boundary', async () => {
+  const { state, send, planningContextStart, notices } = fixture(citedTurn());
+  const remaining = [{ role: 'user', text: '新消息' }, { role: 'assistant', text: '新回答' }];
+  planningContextStart.current = 2;
+  await send('编辑草稿', () => { state.chatMessages = structuredClone(remaining); }, state.chatMessages[0]);
+  assert.deepEqual(state.chatMessages, remaining);
+  assert.equal(planningContextStart.current, 2);
+  assert.match(notices[0], /原提问已不存在/);
 });
 
 void test('stale and cross-session edits cannot remove or submit messages', async () => {
