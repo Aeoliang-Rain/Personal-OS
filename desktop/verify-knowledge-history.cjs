@@ -26,7 +26,8 @@ const revision = 'test-revision';
 function fixture(chatMessages = []) {
   const state = { chatMessages, chatInput: '', chatBusy: false };
   const providerRequest = { current: null }, planningContextStart = { current: 0 };
-  const controls = { revision, current: true, stopBeforeCatalog: false };
+  const controls = { revision, current: true, stopBeforeCatalog: false,
+    check: async () => ({ accessRevision: controls.revision, validCitations: [], sourceTitles: [] }) };
   const requests = [], notices = [];
   const setter = key => update => { state[key] = typeof update === 'function' ? update(state[key]) : update; };
   async function send(text, duringRequest = () => {}, edit) {
@@ -41,6 +42,7 @@ function fixture(chatMessages = []) {
         session, isCurrent: () => controls.current, onProgress() {},
         edit: edit && { turnId: edit.knowledgeTurnId, text },
         knowledge: {
+          checkKnowledgeContext: controls.check,
           async knowledgeTool() {
             if (controls.stopBeforeCatalog) providerRequest.current.abort('stop-generation');
             return { data: { total: 1, searchable: 1 }, evidence: [], accessRevision: controls.revision };
@@ -188,4 +190,34 @@ void test('stale and cross-session edits cannot remove or submit messages', asyn
   await send('不存在', undefined, { knowledgeTurnId: 'missing' });
   assert.equal(requests.length, 0);
   assert.deepEqual(state.chatMessages, [other]);
+});
+
+void test('the renderer hands citation IDs to the local check and preserves a still-active answer across folder changes', async () => {
+  const item = { role: 'user', text: '有效的原问题', knowledgeSession: session, knowledgeTurnId: 'one' };
+  const reply = { role: 'assistant', text: '有效的原回复。[E2]', knowledgeSession: session, knowledgeTurnId: 'one',
+    knowledgeRevision: 'prior', citations: [{ id: 'E2', citationId: 'local-ref', title: '本机标题', page: 1 }] };
+  const { send, requests, controls } = fixture([item, reply]);
+  const checked = [];
+  controls.check = async input => {
+    checked.push(structuredClone(input));
+    return { accessRevision: revision, validCitations: [{ citationId: 'local-ref', title: '本机标题', text: '原文' }], sourceTitles: [] };
+  };
+  await send('追问');
+  assert.deepEqual(checked, [{ citationIds: ['local-ref'], sources: [] }]);
+  assert.deepEqual(prior(requests[0]), [item.text, reply.text]);
+  assert.doesNotMatch(JSON.stringify(requests), /本机标题|local-ref/);
+});
+
+void test('a renamed active duplicate permits the excerpt, not the disabled filename in old prose', async () => {
+  const item = { role: 'user', text: '提交什么？', knowledgeSession: session, knowledgeTurnId: 'one' };
+  const reply = { role: 'assistant', text: '《停用目录中的文件名》说要提交报告。[E1]', knowledgeSession: session,
+    knowledgeTurnId: 'one', knowledgeRevision: 'prior', citations: [{ id: 'E1', citationId: 'ref', title: '停用目录中的文件名', page: 1 }] };
+  const { send, requests, controls } = fixture([item, reply]);
+  controls.check = async () => ({ accessRevision: revision, validCitations: [
+    { citationId: 'ref', title: '当前副本', text: '请提交报告。' },
+  ], sourceTitles: [] });
+  await send('再说一下');
+  const sent = JSON.stringify(requests[0]);
+  assert.match(sent, /请提交报告/);
+  assert.doesNotMatch(sent, /停用目录中的文件名/);
 });

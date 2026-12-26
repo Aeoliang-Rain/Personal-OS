@@ -1,7 +1,7 @@
 import { hasControlText, isDocumentCategory, type KnowledgeCourse } from '../contracts/analysis/analysis-types';
-import { MAX_FRAGMENT_CHARACTERS, type KnowledgeCitationSource } from '../contracts/citation/citation-types';
+import { MAX_FRAGMENT_CHARACTERS, type KnowledgeCitation, type KnowledgeCitationSource } from '../contracts/citation/citation-types';
 import type { KnowledgeFolder } from '../contracts/knowledge-types';
-import type { KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
+import type { KnowledgeContextRequest, KnowledgeContextResult, KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
 import type { KnowledgeSearchHit } from '../contracts/search/search-types';
 import { contentFingerprint, createLocator, isCitationSource } from './citation/citation-fragment';
 import type { KnowledgeCitationResolver } from './citation/knowledge-citation-resolver';
@@ -100,7 +100,7 @@ async function search(service: SearchService, resolver: KnowledgeCitationResolve
         && other.source.locator.startOffset < range.endOffset && range.startOffset < other.source.locator.endOffset)) selected.push(hit);
     }
   }
-  const checked = await Promise.all(selected.map(hit => resolver.resolveSource(hit.source)));
+  const checked = await resolver.resolveSources(selected.map(hit => hit.source));
   const evidence: KnowledgeToolResult['evidence'] = [];
   for (const [index, hit] of selected.entries()) {
     const current = checked[index];
@@ -133,6 +133,31 @@ async function read(db: KnowledgeDatabase, resolver: KnowledgeCitationResolver,
     if (locator.kind === 'line_range') line = locator.endLine;
   }
   return { data: { count: evidence.length, before: window.before, after: window.after }, evidence };
+}
+
+/** Separate from model tools: only the host can revalidate a batch of local anchors. */
+export async function checkKnowledgeContext(input: KnowledgeContextRequest, db: KnowledgeDatabase,
+  resolver: KnowledgeCitationResolver): Promise<Omit<KnowledgeContextResult, 'accessRevision'>> {
+  keys(input, ['citationIds', 'sources']);
+  const { citationIds, sources } = input;
+  if (!Array.isArray(citationIds) || citationIds.length > 24 || !Array.isArray(sources) || sources.length > 24) invalid();
+  const saved: KnowledgeCitation[] = [];
+  for (const id of new Set(citationIds)) {
+    try {
+      const citation = db.citations.get(id);
+      if (citation) saved.push(citation);
+    } catch { /* An unreadable history entry does not invalidate other sources. */ }
+  }
+
+  const checked = await resolver.resolveSources([...saved, ...sources]);
+  const validCitations = saved.flatMap(({ citationId }, i) => {
+    const result = checked[i];
+    return result.valid && result.fragment && result.file
+      ? [{ citationId, title: label(result.file.filename, '未命名资料'), text: result.fragment.text }] : [];
+  });
+  const sourceTitles = checked.slice(saved.length).map(result =>
+    result.valid && result.file ? label(result.file.filename, '未命名资料') : null);
+  return { validCitations, sourceTitles };
 }
 
 export async function runKnowledgeTool(request: KnowledgeToolRequest, db: KnowledgeDatabase, service: SearchService,

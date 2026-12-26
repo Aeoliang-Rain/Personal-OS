@@ -8,8 +8,8 @@ import type { DocumentExecutor, ParserFile } from '../contracts/parser/document-
 import { ClassificationQueue } from './classification/classification-queue';
 import { createClassificationProvider } from './classification/classification-provider';
 import type { ClassificationAiConfig, ClassificationProvider, KnowledgeCategory } from '../contracts/classification/classification-types';
-import type { KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
-import { runKnowledgeTool } from './retrieval';
+import type { KnowledgeContextRequest, KnowledgeContextResult, KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
+import { checkKnowledgeContext, runKnowledgeTool } from './retrieval';
 import { SearchService } from './search/search-service';
 import { checkSearchSource } from './search/search-source';
 import type { KnowledgeSearchQuery } from '../contracts/search/search-types';
@@ -317,6 +317,12 @@ export class KnowledgeManager {
     return this.enqueue(async () => {
       const result = await runKnowledgeTool(request, this.database, this.searchService,
         this.citationResolver, () => this.listKnowledgeCourses());
+      return { ...result, accessRevision: this.accessRevision };
+    });
+  }
+  checkKnowledgeContext(input: KnowledgeContextRequest): Promise<KnowledgeContextResult> {
+    return this.enqueue(async () => {
+      const result = await checkKnowledgeContext(input, this.database, this.citationResolver);
       return { ...result, accessRevision: this.accessRevision };
     });
   }

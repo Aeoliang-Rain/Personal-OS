@@ -719,7 +719,10 @@ handleApplicationIpc('qishi:ai-chat', async (event, input) => {
     timeout = setTimeout(() => controller.abort(), 180_000);
     // Keep the last access check synchronous with dispatch, after the async config lookup.
     controller.signal.throwIfAborted();
-    if (input.knowledgeRevision !== undefined) knowledge.assertAccessRevision(input.knowledgeRevision);
+    if (input.knowledgeRevision !== undefined) {
+      try { knowledge.assertAccessRevision(input.knowledgeRevision); }
+      catch { return { knowledgeRefreshRequired: true }; } // Nothing was sent. The host may rebuild the request.
+    }
     const response = await net.fetch(target, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}) },

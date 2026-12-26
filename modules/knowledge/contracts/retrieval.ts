@@ -14,3 +14,16 @@ export interface KnowledgeToolResult {
   /** The host keeps source locally and substitutes a short per-turn reference. */
   evidence: Array<{ source: KnowledgeCitationSource; text: string; title: string }>;
 }
+
+/** Host-only batch, with up to 24 saved citations and 24 in-flight excerpts. */
+export interface KnowledgeContextRequest {
+  citationIds: string[];
+  sources: KnowledgeCitationSource[];
+}
+
+export interface KnowledgeContextResult {
+  accessRevision: string;
+  validCitations: Array<{ citationId: string; title: string; text: string }>;
+  /** Same order as sources. A null title means this excerpt must be dropped. */
+  sourceTitles: Array<string | null>;
+}

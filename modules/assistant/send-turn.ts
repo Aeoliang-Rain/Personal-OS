@@ -107,7 +107,8 @@ function knowledgeHistory(messages: ChatMessage[], session: string) {
       || question.knowledgeTurnId !== answer.knowledgeTurnId) continue;
     history.push(
       { role: 'user', text: question.text },
-      { role: 'assistant', text: answer.text, knowledgeRevision: answer.knowledgeRevision },
+      { role: 'assistant', text: answer.text, knowledgeRevision: answer.knowledgeRevision,
+        citations: answer.citations },
     );
   }
   return history;

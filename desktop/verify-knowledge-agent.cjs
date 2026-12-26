@@ -27,6 +27,9 @@ function mock(replies, retrieve = () => ({ data: { count: 1 }, evidence: [fragme
     question: '报告要求是什么？', history: [], signal: controller.signal,
     onProgress: label => progress.push(label),
     knowledge: {
+      async checkKnowledgeContext({ sources }) {
+        return { accessRevision, validCitations: [], sourceTitles: sources.map(() => '课程报告.pdf') };
+      },
       async knowledgeTool(request) {
         calls.push(structuredClone(request));
         if (calls.length === 1) return catalog;
@@ -267,4 +270,142 @@ void test('catalog replies use local course and title data without treating it a
     assert.match((await fixture.run()).text, expected);
     assert.equal(fixture.created.length, 0);
   }
+});
+
+void test('filter prior answers by live citations, retaining verified excerpts from a mixed answer only', async () => {
+  const fixture = mock([answer('@count')]);
+  const pair = (name, text, citationIds) => [
+    { role: 'user', text: name }, { role: 'assistant', text, citations: citationIds.map(citationId => ({ citationId, title: '报告' })), knowledgeRevision: 'before' },
+  ];
+  fixture.options.history = [
+    ...pair('先前问题', '有效的历史回答。[E1]', ['live']),
+    ...pair('停用提问', '不再提供的答案。[E2]', ['disabled']),
+    ...pair('混合提问', '两份原文交织在同一句里，不能直接转发。[E1][E2]', ['live', 'disabled']),
+  ];
+  const checks = [];
+  fixture.options.knowledge.checkKnowledgeContext = async input => {
+    checks.push(structuredClone(input));
+    return { accessRevision, validCitations: [{ citationId: 'live', title: '报告', text: '当前可核对的片段。' }], sourceTitles: [] };
+  };
+  await fixture.run();
+  const history = fixture.turns[0].messages.slice(1, -1);
+  assert.deepEqual(checks, [{ citationIds: ['live', 'disabled'], sources: [] }]);
+  assert.deepEqual(history.slice(0, 3).map(m => m.content), ['先前问题', '有效的历史回答。[E1]', '混合提问']);
+  assert.match(history[3].content, /当前可核对的片段/);
+  assert.doesNotMatch(JSON.stringify(history), /停用提问|不再提供|交织|disabled|live/);
+});
+
+void test('recheck even same-version history and drop only the invalid exchange', async () => {
+  const fixture = mock([answer('@count')]);
+  fixture.options.history = [
+    { role: 'user', text: '无效问题' }, { role: 'assistant', text: '索引外原文', citations: [{ citationId: 'missing', title: '标题' }], knowledgeRevision: accessRevision },
+    { role: 'user', text: '目录统计' }, { role: 'assistant', text: '共一份资料。', knowledgeRevision: accessRevision },
+  ];
+  fixture.options.knowledge.checkKnowledgeContext = async () => ({ accessRevision, validCitations: [], sourceTitles: [] });
+  await fixture.run();
+  assert.deepEqual(fixture.turns[0].messages.slice(1, -1).map(m => m.content), ['目录统计', '共一份资料。']);
+});
+
+void test('rebuild a multi-step turn from live excerpts and refreshed catalog without replaying old tool arguments', async () => {
+  const stale = { ...fragment(1), title: '旧标题', text: '停用的资料' };
+  const current = { ...fragment(2), title: '文件标题', text: '仍启用的内容' };
+  const after = 'private-revision-2';
+  let revision = accessRevision;
+  const fixture = mock([
+    invoke(search('a')),
+    () => { revision = after; return invoke(call('b', 'knowledge_catalog', { keyword: '工具参数复述旧标题' })); },
+    invoke(search('c', '新关键词')),
+    answer('可引用。[E2][E3]', 'E2', 'E3'),
+  ], request => {
+    if (request.name === 'knowledge_catalog') return { accessRevision: after, data: { total: 1, searchable: 1, courses: [{ name: '新课程', count: 1 }] }, evidence: [] };
+    if (revision === after) return { accessRevision: after, data: { count: 1 }, evidence: [fragment(3)] };
+    return { data: { count: 2 }, evidence: [stale, current] };
+  });
+  fixture.options.knowledge.checkKnowledgeContext = async ({ sources }) => ({
+    accessRevision: revision, validCitations: [],
+    sourceTitles: sources.map(s => {
+      if (s.pageNumber === 1) return revision === after ? null : '旧标题';
+      if (s.pageNumber === 2) return revision === after ? '新标题' : '文件标题';
+      return '课程报告.pdf';
+    }),
+  });
+  const reply = await fixture.run();
+  assert.match(JSON.stringify(fixture.turns[1].messages), /停用的资料/);
+  for (const turn of fixture.turns.slice(2)) {
+    const sent = JSON.stringify(turn.messages);
+    assert.doesNotMatch(sent, /停用的资料|旧标题|文件标题|物理|工具参数复述/);
+    assert.match(sent, /仍启用的内容/);
+    assert.match(sent, /新课程/);
+  }
+  assert.deepEqual(fixture.revisions, [accessRevision, accessRevision, after, after]);
+  assert.deepEqual(structuredClone(reply.citations.map(c => c.id)), ['E2', 'E3']);
+  assert.equal(reply.knowledgeRevision, after);
+});
+
+void test('if all folders are disabled, stop locally without sending the earlier excerpt', async () => {
+  const fixture = mock([invoke(search('a')), answer('不应发出')], request => request.name === 'knowledge_catalog'
+    ? { accessRevision: 'empty', data: { total: 0, searchable: 0 }, evidence: [] }
+    : { data: { count: 1 }, evidence: [fragment(2)] });
+  fixture.options.knowledge.checkKnowledgeContext = async ({ sources }) => ({
+    accessRevision: sources.length ? 'empty' : accessRevision, validCitations: [], sourceTitles: sources.map(() => null),
+  });
+  const reply = await fixture.run();
+  assert.equal(fixture.turns.length, 1);
+  assert.match(reply.text, /没有可用资料/);
+  assert.equal(fixture.created.length, 0);
+});
+
+void test('a change in the gap before dispatch rebuilds once, and provider errors are never replayed', async () => {
+  const { KnowledgeContextChangedError } = load(path.resolve(__dirname, '../shared/ai-provider/chat-transport.ts'));
+  let revision = accessRevision;
+  const fixture = mock([invoke(search('a')), () => {
+    revision = 'refreshed';
+    throw new KnowledgeContextChangedError();
+  }, answer('@count')], request => request.name === 'knowledge_catalog'
+    ? { accessRevision: revision, data: { total: 2, searchable: 1 }, evidence: [] }
+    : { data: { count: 1 }, evidence: [fragment(2)] });
+  fixture.options.knowledge.checkKnowledgeContext = async ({ sources }) => ({
+    accessRevision: revision, validCitations: [], sourceTitles: sources.map(() => revision === accessRevision ? '课程报告.pdf' : null),
+  });
+  const result = await fixture.run();
+  assert.equal(result.text, '资料库中有2份资料。');
+  assert.deepEqual(fixture.revisions, [accessRevision, accessRevision, 'refreshed']);
+  assert.match(JSON.stringify(fixture.turns[1]), /报告应包含结果分析/);
+  assert.doesNotMatch(JSON.stringify(fixture.turns[2]), /报告应包含结果分析|物理|课程报告.pdf/);
+  const fail = mock([() => { throw Error('资料库已变化，请重新提问。'); }]);
+  await assert.rejects(fail.run(), /资料库已变化/);
+  assert.equal(fail.turns.length, 1);
+  const blocked = mock(Array(3).fill(() => { throw new KnowledgeContextChangedError(); }));
+  await assert.rejects(blocked.run(), /资料库已变化/);
+  assert.equal(blocked.turns.length, 3);
+});
+
+void test('an unavailable check or cancellation during validation cannot dispatch a request', async () => {
+  const unavailable = mock([answer('不能发送')]);
+  unavailable.options.knowledge.checkKnowledgeContext = async () => { throw Error('本机读取失败'); };
+  await assert.rejects(unavailable.run(), /本机读取失败/);
+  assert.equal(unavailable.turns.length, 0);
+  const cancelled = mock([answer('不能发送')]);
+  cancelled.options.knowledge.checkKnowledgeContext = () => new Promise(() => {});
+  const pending = cancelled.run();
+  await new Promise(resolve => setImmediate(resolve));
+  cancelled.controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(cancelled.turns.length, 0);
+});
+
+void test('two unrelated folders can be disabled between validation and refresh without dropping an active excerpt', async () => {
+  let checks = 0;
+  const fixture = mock([invoke(search('a')), answer('原文要求结果分析。[E1]', 'E1')], request => request.name === 'knowledge_catalog'
+    ? { accessRevision: 'latest', data: { total: 1, searchable: 1 }, evidence: [] }
+    : { data: { count: 1 }, evidence: [fragment(2)] });
+  fixture.options.knowledge.checkKnowledgeContext = async ({ sources }) => ({
+    accessRevision: [accessRevision, 'middle', 'latest'][checks++],
+    validCitations: [], sourceTitles: sources.map(() => '课程报告.pdf'),
+  });
+  const reply = await fixture.run();
+  assert.equal(checks, 3);
+  assert.deepEqual(fixture.revisions, [accessRevision, 'latest']);
+  assert.equal(reply.citations[0].id, 'E1');
+  assert.match(JSON.stringify(fixture.turns[1]), /报告应包含结果分析/);
 });

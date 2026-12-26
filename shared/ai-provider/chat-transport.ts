@@ -9,7 +9,11 @@ type ChatRequest = AiConfig & {
   responseFormat?: 'json';
   responseTokens?: number;
 };
+export class KnowledgeContextChangedError extends Error {
+  constructor() { super('资料库已变化，请重新提问。'); }
+}
 type Completion<Content> = {
+  knowledgeRefreshRequired?: boolean;
   choices?: { finish_reason?: string; message?: { content?: Content; tool_calls?: unknown } }[];
 };
 
@@ -30,6 +34,9 @@ export async function requestChatCompletion(input: ChatRequest, signal?: AbortSi
     try {
       const data = await bridge.aiChat({ ...input, requestId });
       signal?.throwIfAborted();
+      if (input.knowledgeRevision !== undefined && data.knowledgeRefreshRequired === true && !data.choices) {
+        throw new KnowledgeContextChangedError();
+      }
       return data;
     } catch (error) {
       // The desktop bridge reports both user cancellation and timeouts as an abort.

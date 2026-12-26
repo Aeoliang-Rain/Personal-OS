@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { after, before, test } = require('node:test');
+const vm = require('node:vm');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-tools-'));
 const runtime = path.join(root, 'runtime');
@@ -170,6 +171,94 @@ void test('disabling a folder revokes prior catalog, search and read results eve
   assert.equal(restored.data.count, 1);
   manager.assertAccessRevision(restored.accessRevision);
   assert.throws(() => manager.assertAccessRevision(remaining.accessRevision), /资料库已变化/);
+});
+
+void test('a context check filters individual citations and excerpts against one live snapshot', async () => {
+  const keep = (await tool('knowledge_search', { queries: ['导数'] })).evidence[0].source;
+  const pause = (await tool('knowledge_search', { queries: ['比例尺'] })).evidence[0].source;
+  const first = await manager.createCitation(keep);
+  const second = await manager.createCitation(pause);
+  const input = {
+    citationIds: ['bad-id', second.citationId, 'citation_' + '1'.repeat(36), first.citationId],
+    sources: [pause, { ...keep, contentFingerprint: '0'.repeat(64) }, keep, null],
+  };
+  const db = new DatabaseSync(database, { readOnly: true });
+  const count = () => db.prepare('SELECT count(*) AS n FROM knowledge_citations').get().n;
+  try {
+    const before = count();
+    const all = await manager.checkKnowledgeContext(input);
+    assert.deepEqual(all.validCitations, [
+      { citationId: second.citationId, title: 'a2.txt', text: '方程 比例尺' }, { citationId: first.citationId, title: 'b.txt', text: '方程 导数' },
+    ]);
+    assert.deepEqual(all.sourceTitles, ['a2.txt', null, 'b.txt', null]);
+    await manager.setFolderEnabled(otherId, false);
+    const filtered = await manager.checkKnowledgeContext(input);
+    const { accessRevision } = await tool('knowledge_catalog', {});
+    assert.notEqual(accessRevision, all.accessRevision);
+    assert.deepEqual(filtered, { accessRevision, validCitations: [{ citationId: first.citationId, title: 'b.txt', text: '方程 导数' }], sourceTitles: [null, null, 'b.txt', null] });
+    manager.assertAccessRevision(filtered.accessRevision);
+    const full = await manager.checkKnowledgeContext({ citationIds: Array(24).fill(first.citationId), sources: Array(24).fill(keep) });
+    assert.equal(full.validCitations.length, 1);
+    assert.deepEqual(full.sourceTitles, Array(24).fill('b.txt'));
+    assert.equal(count(), before);
+  } finally {
+    db.close();
+    await manager.setFolderEnabled(otherId, true);
+  }
+});
+
+void test('context uses a live duplicate title, detects edits without rescanning and rejects removed copies', async () => {
+  const source = (await tool('knowledge_search', { queries: ['比例尺'] })).evidence[0].source;
+  const { citationId } = await manager.createCitation(source);
+  const dir = path.join(root, 'backup');
+  const original = path.join(root, '地理', 'a2.txt');
+  const copy = path.join(dir, '备用.txt');
+  fs.mkdirSync(dir);
+  fs.copyFileSync(original, copy);
+  const { id } = await manager.addFolder(dir);
+  await manager.scanFolder(id);
+  await manager.setFolderEnabled(otherId, false);
+  const check = () => manager.checkKnowledgeContext({ citationIds: [citationId], sources: [source] });
+  try {
+    const live = await check();
+    assert.deepEqual(live.validCitations, [{ citationId, title: '备用.txt', text: '方程 比例尺' }]);
+    assert.deepEqual(live.sourceTitles, ['备用.txt']);
+    fs.writeFileSync(copy, '方程 等高线');
+    const changed = await check();
+    assert.deepEqual(changed, { accessRevision: live.accessRevision, validCitations: [], sourceTitles: [null] });
+    fs.copyFileSync(original, copy);
+    fs.renameSync(copy, path.join(dir, 'a'.repeat(64) + '.txt'));
+    await manager.scanFolder(id);
+    assert.deepEqual((await check()).sourceTitles, ['未命名资料']);
+    await manager.removeFolder(id);
+    const removed = await check();
+    assert.deepEqual(removed.validCitations, []);
+    assert.deepEqual(removed.sourceTitles, [null]);
+  } finally {
+    await manager.setFolderEnabled(otherId, true);
+    if (manager.listFolders().some(item => item.id === id)) await manager.removeFolder(id);
+  }
+});
+
+void test('context checks are bounded and unavailable through model tools', async () => {
+  const empty = { citationIds: [], sources: [] };
+  const { accessRevision } = await tool('knowledge_catalog', {});
+  assert.deepEqual(await manager.checkKnowledgeContext(empty), { accessRevision, validCitations: [], sourceTitles: [] });
+  for (const request of [null, {}, { ...empty, folderId }, { ...empty, sources: 'invalid' },
+    { ...empty, citationIds: Array(25).fill('invalid') }, { ...empty, sources: Array(25).fill(null) }]) {
+    await assert.rejects(manager.checkKnowledgeContext(request));
+  }
+  await assert.rejects(tool('checkKnowledgeContext', empty));
+  const handlers = new Map();
+  const { registerKnowledgeBridge } = require('./knowledge-bridge.cjs');
+  const bridge = registerKnowledgeBridge({ handle: (name, handler) => handlers.set(name, handler) });
+  let api;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8'), { require: () => ({
+    contextBridge: { exposeInMainWorld: (_name, value) => { api = value; } }, ipcRenderer: { invoke: (...args) => args },
+  }) });
+  assert.deepEqual(api.knowledge.checkKnowledgeContext(empty), ['qishi:knowledge:check-context', empty]);
+  assert.ok(handlers.has('qishi:knowledge:check-context'));
+  await bridge.close();
 });
 
 void test('folder writes rotate the tool revision and a reopened database rejects old results', async () => {

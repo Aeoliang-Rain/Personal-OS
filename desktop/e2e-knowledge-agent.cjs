@@ -27,14 +27,20 @@ function provider() {
       case 5: return respond({ content: JSON.stringify({ calls: [{ name: 'knowledge_search', arguments: { queries: ['交付要求'] } }] }) });
       case 6: return respond({ content: JSON.stringify({ answer: '已找到相关要求。[E1]', citations: ['E1'] }) });
       case 7: return respond({ content: JSON.stringify({ intent: 'chat', reply: '普通对话已恢复', actions: [] }) });
-      case 8: return call('notice', 'knowledge_search', { queries: ['交付时间'] });
+      case 8: return call('notice', 'knowledge_search', { queries: ['交付时间', '交付要求'] });
       case 9:
         await new Promise(resolve => {
           global.resumeNotice = resolve;
           global.noticeRequest.resolve(payload);
         });
-        return call('next', 'knowledge_catalog', { keyword: '作业' });
-      case 10:
+        return call('repeat-paused', 'knowledge_catalog', { keyword: '停用前回声：周三交付' });
+      case 10: {
+        const current = payload.messages.findLast(message => message.role === 'user' && message.content.includes('"question"'));
+        const { overview } = JSON.parse(current.content);
+        const { id } = overview.evidence.find(item => item.text.includes('交付要求'));
+        return respond({ content: JSON.stringify({ answer: '作业说明里列有交付要求。[' + id + ']', citations: [id] }) });
+      }
+      case 11:
         global.stopRequest.resolve(payload);
         return new Promise((_, reject) => {
           options.signal.addEventListener('abort', () => {
@@ -42,8 +48,11 @@ function provider() {
             reject(options.signal.reason);
           }, { once: true });
         });
-      case 11: return respond({ content: JSON.stringify({ answer: '@catalog', citations: [] }) });
-      case 12: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
+      case 12: return respond({ content: JSON.stringify({ answer: '@catalog', citations: [] }) });
+      case 13: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
+      case 14: return call('assignment', 'knowledge_search', { queries: ['交付要求'] });
+      case 15: return respond({ content: JSON.stringify({ answer: '已核对作业说明中的交付要求。[E1]', citations: ['E1'] }) });
+      case 16: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
       default: throw Error('Unexpected extra request');
     }
   };
@@ -60,7 +69,14 @@ async function verify() {
   fs.writeFileSync(path.join(other, '课堂通知.md'), '交付时间为周三。');
   fs.mkdirSync(profile);
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, '作业说明.md'), '交付要求' + '甲'.repeat(236) + '交一份合成报告。' + '乙'.repeat(800) + '文末不应传输');
+  const assignment = path.join(folder, '作业说明.md');
+  function restoreAssignment() {
+    fs.writeFileSync(assignment, '交付要求' + '甲'.repeat(236) + '交一份合成报告。' + '乙'.repeat(800) + '文末不应传输');
+    // Restore the indexed timestamp as well as the exact content after the stale-citation check.
+    const stamp = new Date('2026-01-01T00:00:00Z');
+    fs.utimesSync(assignment, stamp, stamp);
+  }
+  restoreAssignment();
   const bootstrap = path.join(root, 'fixture.cjs');
   fs.writeFileSync(bootstrap, `
     const { app, dialog, BrowserWindow } = require('electron');
@@ -155,27 +171,52 @@ async function verify() {
     await button('问资料').waitFor();
     await source.click();
     await page.locator('.answer-sources blockquote').filter({ hasText: '交一份合成报告' }).waitFor();
-    fs.writeFileSync(path.join(folder, '作业说明.md'), '更新后的交付要求。');
+    fs.writeFileSync(assignment, '更新后的交付要求。');
     await source.click();
     await page.getByText('原文已变化或暂时无法访问，请检查来源并重新检索。').waitFor();
     assert.equal(await page.locator('.answer-sources blockquote').count(), 0);
+    restoreAssignment();
 
-    // The first search result is already at the provider when the folder is disabled.
+    // Both excerpts reached the provider before one of the folders was disabled.
+    const setNoticeEnabled = enabled => page.evaluate(({ id, value }) =>
+      window.qishiDesktop.knowledge.setFolderEnabled(id, value), { id: noticeFolderId, value: enabled });
     await button('问资料').click();
-    await send('课堂通知的交付时间是什么？');
+    const mixedQuestion = '请核对交付要求和时间';
+    await send(mixedQuestion);
     await button('停止生成').waitFor();
     const pending = await waitForProvider('noticeRequest');
     assert.equal(pending.messages.at(-1).tool_call_id, 'notice');
     assert.match(pending.messages.at(-1).content, /交付时间为周三/);
-    const paused = await page.evaluate(id => window.qishiDesktop.knowledge.setFolderEnabled(id, false), noticeFolderId);
+    assert.equal(JSON.parse(pending.messages.find(message => message.role === 'user').content).overview.data.total, 2);
+    const prior = JSON.parse(pending.messages.at(-1).content).evidence;
+    assert.equal(prior.length, 2);
+    assert.match(prior.find(item => item.text.includes('交付时间为周三')).title, /课堂通知/);
+    const active = prior.find(item => item.text.includes('交付要求'));
+    assert.match(active.title, /作业说明/);
+    const paused = await setNoticeEnabled(false);
     assert.equal(paused.enabled, false);
     await application.evaluate(() => global.resumeNotice());
     await button('停止生成').waitFor({ state: 'hidden' });
     const afterPause = await application.evaluate(() => global.requests.slice(9));
     assert.doesNotMatch(JSON.stringify(afterPause), /交付时间为周三/, 'A disabled source was replayed in a later model request');
-    assert.equal(afterPause.length, 0, 'A folder change should end the in-flight turn');
+    assert.equal(afterPause.length, 1, 'The turn should continue once using only the remaining evidence');
+    assert.doesNotMatch(JSON.stringify(afterPause), /课堂通知|补充通知|周三|停用前回声|repeat-paused|文末不应传输|[a-f0-9]{64}/);
+    const refreshed = afterPause[0].messages;
+    assert.doesNotMatch(refreshed.map(message => message.content).join('\n'), /"(?:total|searchable|count)":\s*2\b/);
+    const current = refreshed.findLast(message => message.role === 'user' && message.content.includes('"question"'));
+    const { question: original, overview } = JSON.parse(current.content);
+    assert.equal(original, mixedQuestion);
+    assert.equal(overview.data.total, 1);
+    const catalog = await page.evaluate(() => window.qishiDesktop.knowledge.knowledgeTool({ name: 'knowledge_catalog', args: {} }));
+    assert.deepEqual(overview.data, catalog.data);
+    assert.deepEqual(overview.evidence, [active], 'The remaining source must retain its original evidence ID');
+    const cited = page.locator('.chat-message.assistant').filter({ hasText: '作业说明里列有交付要求。[' + active.id + ']' });
+    await cited.locator('.answer-sources button').click();
+    await cited.locator('.answer-sources blockquote').filter({ hasText: '交付要求' }).waitFor();
 
     // A deliberate stop preserves the question so that "继续" has a referent.
+    await button('退出资料问答').click();
+    await button('问资料').click();
     const question = '合成问题 A：请列出资料库概览';
     const userRow = text => page.locator('.chat-message.user').filter({ hasText: text });
     await send(question);
@@ -188,7 +229,7 @@ async function verify() {
     await send('继续');
     const catalogReply = page.locator('.chat-message.assistant').filter({ hasText: '份可检索正文。' });
     await catalogReply.waitFor();
-    const continued = await application.evaluate(() => global.requests[10].messages);
+    const continued = await application.evaluate(() => global.requests[11].messages);
     assert.equal(JSON.parse(continued.at(-1).content).question, '继续');
     const context = continued.slice(1, -1);
     assert.ok(context.some(message => message.role === 'user' && message.content.includes(question)));
@@ -209,7 +250,7 @@ async function verify() {
     await userRow('继续').waitFor();
     await catalogReply.waitFor();
     assert.deepEqual(await savedHistory(), beforeEdit);
-    assert.equal(await application.evaluate(() => global.requests.length), 11);
+    assert.equal(await application.evaluate(() => global.requests.length), 12);
 
     // Editing replaces only that question and its answer, including in the provider context.
     const replacement = '只统计剩余资料数量';
@@ -218,7 +259,7 @@ async function verify() {
     await button('重新发送').click();
     const countReply = '资料库中有一份资料。';
     await page.getByText(countReply, { exact: true }).waitFor();
-    const afterEdit = await application.evaluate(() => global.requests.slice(11));
+    const afterEdit = await application.evaluate(() => global.requests.slice(12));
     assert.equal(afterEdit.length, 1);
     const resent = afterEdit[0].messages;
     assert.equal(JSON.parse(resent.at(-1).content).question, replacement);
@@ -230,6 +271,27 @@ async function verify() {
     const saved = await savedHistory();
     assert.deepEqual(saved.slice(0, -2), beforeEdit.slice(0, -2));
     assert.deepEqual(saved.slice(-2).map(message => message.text), [replacement, countReply]);
+
+    // An unrelated folder change must not discard an earlier answer with a still-valid citation.
+    await button('退出资料问答').click();
+    assert.equal((await setNoticeEnabled(true)).enabled, true);
+    await button('问资料').click();
+    const assignmentQuestion = '只查作业说明，是否写有交付要求？';
+    await send(assignmentQuestion);
+    await page.getByText('已核对作业说明中的交付要求。[E1]', { exact: true }).waitFor();
+    assert.equal((await setNoticeEnabled(false)).enabled, false);
+    const followUp = '现在一共有多少份资料？';
+    await send(followUp);
+    await page.waitForFunction(async text => (await window.qishiDesktop.loadState()).chatHistory?.at(-2)?.text === text, followUp);
+    const finalTurns = await application.evaluate(() => global.requests.slice(13));
+    assert.equal(finalTurns.length, 3);
+    assert.equal(JSON.parse(finalTurns[0].messages.at(-1).content).overview.data.total, 2);
+    const last = finalTurns[2].messages;
+    assert.equal(JSON.parse(last.at(-1).content).overview.data.total, 1);
+    assert.ok(last.some(message => message.role === 'user' && message.content.includes(assignmentQuestion)));
+    assert.ok(last.some(message => message.role === 'assistant' && message.content.includes('已核对作业说明中的交付要求')));
+    assert.doesNotMatch(JSON.stringify(last), /课堂通知|交付时间为周三/);
+    assert.equal((await savedHistory()).at(-1).text, countReply);
     assert.deepEqual(errors, []);
     console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat, mid-turn folder disablement, stop/continue and edit/resend');
   } finally {

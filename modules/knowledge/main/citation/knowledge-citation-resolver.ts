@@ -1,30 +1,47 @@
 import type { KnowledgeFile, KnowledgeFolder } from '../../contracts/knowledge-types';
 import type { CitationStore } from './citation-store';
 import type { CitationResolution, CitationValidation, KnowledgeCitation, KnowledgeCitationSource } from '../../contracts/citation/citation-types';
-import { verifyCitationSource } from './citation-source';
+import { verifyCitationSource, type VerifiedSource } from './citation-source';
 
 /** Resolves metadata and a bounded fragment; opening a file belongs to the desktop bridge. */
 export class KnowledgeCitationResolver {
   constructor(private readonly store: CitationStore, private readonly getFile: (hash: string) => KnowledgeFile | null,
     private readonly getFolders: () => KnowledgeFolder[]) {}
   async resolveSource(source: KnowledgeCitationSource): Promise<CitationResolution> {
-    const checked = this.store.inspect(source);
-    if (!checked.valid) return checked;
-    const file = this.getFile(source.fileHash);
-    if (!file?.locations.length) return { ...checked, status: 'missing_document', valid: false, reason: '文件没有当前索引位置', fragment: null, pageNumber: null, sourceType: null };
-    // Filter before the bounded location check, even when the same bytes exist in several roots.
+    return (await this.resolveSources([source]))[0];
+  }
+
+  async resolveSources(sources: KnowledgeCitationSource[]): Promise<CitationResolution[]> {
+    if (!sources.length) return [];
+    // Share disk verification only within this batch. Every anchor gets its own fragment check.
     const folders = this.getFolders().filter(folder => folder.enabled && folder.lastScanTime);
     const enabled = new Set(folders.map(folder => folder.id));
-    const current = await verifyCitationSource({
-      ...file, locations: file.locations.filter(location => enabled.has(location.sourceFolderId)),
-    }, folders);
-    if (current.status !== 'valid') return { ...checked, ...current, valid: false, fragment: null, pageNumber: null, sourceType: null };
-    // Parser completions can run during disk I/O. Never return a previously checked fragment.
-    const latest = this.store.inspect(source);
-    if (!latest.valid) return latest;
-    const indexed = this.getFile(source.fileHash)?.locations.some(location => location.path === current.path);
-    if (!indexed) return { ...latest, status: 'missing_document', valid: false, reason: '来源已移出索引', fragment: null, pageNumber: null, sourceType: null };
-    return { ...latest, file: { path: current.path, filename: current.filename } };
+    const checks = new Map<string, Promise<VerifiedSource>>();
+    const initial = sources.map(source => this.store.inspect(source));
+    const files = await Promise.all(sources.map((source, i) => {
+      if (!initial[i].valid) return Promise.resolve(null);
+      const pending = checks.get(source.fileHash);
+      if (pending) return pending;
+      const file = this.getFile(source.fileHash);
+      if (!file?.locations.length) return Promise.resolve(null);
+      // Filter before the bounded location check, even for files duplicated across roots.
+      const locations = file.locations.filter(location => enabled.has(location.sourceFolderId));
+      const check = verifyCitationSource({ ...file, locations }, folders);
+      checks.set(source.fileHash, check);
+      return check;
+    }));
+    return sources.map<CitationResolution>((source, i) => {
+      const checked = initial[i], current = files[i];
+      if (!checked.valid) return checked;
+      if (!current) return { ...checked, status: 'missing_document', valid: false, reason: '文件没有当前索引位置', fragment: null, pageNumber: null, sourceType: null };
+      if (current.status !== 'valid') return { ...checked, ...current, valid: false, fragment: null, pageNumber: null, sourceType: null };
+      // Parser completions can run during disk I/O. Never return a previously checked fragment.
+      const latest = this.store.inspect(source);
+      if (!latest.valid) return latest;
+      const indexed = this.getFile(source.fileHash)?.locations.some(location => location.path === current.path);
+      if (!indexed) return { ...latest, status: 'missing_document', valid: false, reason: '来源已移出索引', fragment: null, pageNumber: null, sourceType: null };
+      return { ...latest, file: { path: current.path, filename: current.filename } };
+    });
   }
   async createCitation(source: KnowledgeCitationSource): Promise<KnowledgeCitation> {
     const checked = await this.resolveSource(source);
