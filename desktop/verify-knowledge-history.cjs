@@ -291,11 +291,11 @@ void test('stale and cross-session edits cannot remove or submit messages', asyn
   assert.deepEqual(state.chatMessages, [other]);
 });
 
-void test('the renderer hands citation IDs to the local check and preserves a still-active answer across folder changes', async () => {
+void test('the renderer keeps the full answer locally and sends only the verified excerpt across folder changes', async () => {
   const item = { role: 'user', text: '有效的原问题', knowledgeSession: session, knowledgeTurnId: 'one' };
   const reply = { role: 'assistant', text: '有效的原回复。[E2]', knowledgeSession: session, knowledgeTurnId: 'one',
     knowledgeRevision: 'prior', citations: [{ id: 'E2', citationId: 'local-ref', title: '本机标题', page: 1 }] };
-  const { send, requests, controls } = fixture([item, reply]);
+  const { send, requests, controls, state } = fixture([item, reply]);
   const checked = [];
   controls.check = async input => {
     checked.push(structuredClone(input));
@@ -303,8 +303,11 @@ void test('the renderer hands citation IDs to the local check and preserves a st
   };
   await send('追问');
   assert.deepEqual(checked, [{ citationIds: ['local-ref'], sources: [] }]);
-  assert.deepEqual(prior(requests[0]), [item.text, reply.text]);
-  assert.doesNotMatch(JSON.stringify(requests), /本机标题|local-ref/);
+  assert.deepEqual(prior(requests[0]), [item.text, '上轮引用中仍可核对的原文摘录。\n原文']);
+  assert.doesNotMatch(JSON.stringify(requests), /有效的原回复|本机标题|local-ref/);
+  assert.doesNotMatch(JSON.stringify(requests[0].slice(1)), /\[E2\]/);
+  assert.deepEqual(state.chatMessages.slice(0, 2), [item, reply]);
+  assert.equal(state.chatMessages[1].text, '有效的原回复。[E2]');
 });
 
 void test('a renamed active duplicate permits the excerpt, not the disabled filename in old prose', async () => {

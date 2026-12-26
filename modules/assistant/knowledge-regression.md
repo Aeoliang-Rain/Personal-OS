@@ -1,6 +1,6 @@
 # 资料问答回归记录
 
-[PR #8 的评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516199706)涉及目录停用、无依据的回答和中断后的消息回放。[第二轮评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516465269)涉及编辑失败后的数据保留和跨目录版本的用户提问，详见第 4 节。以下用例只使用临时档案、合成文件和本地模拟模型，无需配置真实密钥。
+[PR #8 的评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516199706)涉及目录停用、无依据的回答和中断后的消息回放。[第二轮评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516465269)涉及编辑失败后的数据保留和跨目录版本的用户提问，详见第 4 节。[第三轮评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516665317)涉及模型漏标来源后的历史回放，详见第 5 节。以下用例只使用临时档案、合成文件和本地模拟模型，无需配置真实密钥。
 
 ## 复现方法
 
@@ -22,10 +22,12 @@ git -C ../pr8-before-edit restore --worktree --source=a082ecd -- desktop/verify-
 git worktree add --detach ../pr8-before-filter a082ecd
 git -C ../pr8-before-filter restore --worktree --source=d55a108 -- desktop/verify-knowledge-tools.cjs desktop/verify-agent-model.cjs desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs desktop/e2e-knowledge-agent.cjs
 git worktree add --detach ../pr8-before-resend d55a108
-cp desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs desktop/e2e-knowledge-agent.cjs ../pr8-before-resend/desktop/
+git -C ../pr8-before-resend restore --worktree --source=7bbb43d -- desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs desktop/e2e-knowledge-agent.cjs
+git worktree add --detach ../pr8-before-replay 7bbb43d
+cp desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs desktop/e2e-knowledge-agent.cjs ../pr8-before-replay/desktop/
 ```
 
-在 `../pr8-before` 重复上面三条验证命令，复现最初的评审问题。在 `../pr8-before-edit` 运行 `node --test desktop/verify-knowledge-history.cjs`，单独复现停止与编辑行为。在 `../pr8-before-filter` 重复上面三条验证命令，对比整轮中断与逐项过滤。在 `../pr8-before-resend` 运行相同命令，检查编辑失败时的本地记录和发送给模型的历史。
+在 `../pr8-before` 重复上面三条验证命令，复现最初的评审问题。在 `../pr8-before-edit` 运行 `node --test desktop/verify-knowledge-history.cjs`，单独复现停止与编辑行为。在 `../pr8-before-filter` 重复上面三条验证命令，对比整轮中断与逐项过滤。在 `../pr8-before-resend` 运行相同命令，检查编辑失败时的本地记录和发送给模型的历史。在 `../pr8-before-replay` 重复运行，检查模型漏标的来源是否随旧回答再次发出。
 
 ### 1. 检索中或生成回答后停用目录
 
@@ -33,9 +35,9 @@ cp desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs deskt
 2. 第 8 次请求同时检索交付时间和要求。第 9 次请求已包含两份资料的摘录。暂缓模拟模型回应，停用《课堂通知》所在目录，等待返回 `enabled=false`。
 3. 让模拟模型把“周三交付”写进下一次工具参数。检查实际到达模型的请求。最初的 `61aab24` 会重发停用原文，`a082ecd` 会中断整轮。
 4. 修复后本轮恰好续发一次。第 10 次请求保留原问题，概览只统计一份资料。原工具参数、停用目录名、文件名和“周三”都没有发送。《作业说明》摘录沿用原证据编号，生成的引用能打开原文。
-5. 第 14 至 16 次请求验证跨轮行为。重新启用通知目录，在新会话只引用《作业说明》回答问题，再次停用通知目录后追问。概览从两份更新为一份，已生成且来源有效的作业问答仍在模型历史中。
+5. 第 14 至 16 次请求验证跨轮行为。重新启用通知目录，在新会话检索两份文件并只标注《作业说明》，再次停用通知目录后追问。概览从两份更新为一份，模型仍能看到原问题和《作业说明》的有效摘录。
 
-历史测试还覆盖全部来源失效、多个来源混合、同一文件存在不同名称的可用副本。程序不会根据句号猜测回答中哪一句属于哪份资料。引用不完整或文件名变化时，仅保留有效摘录。原记录仍能在本地查看。目录全部停用时不再发送模型请求。
+历史测试还覆盖全部来源失效、多个来源混合、同一文件存在不同名称的可用副本。程序不会根据句号猜测回答中哪一句属于哪份资料。每次都只保留有效摘录，避免把模型未标注的来源随旧回答一起发出。原记录仍能在本地查看。目录全部停用时不再发送模型请求。
 
 工具测试核验目录列表、标题、正文检索和补读均排除停用目录。最后的发送检查覆盖原生和 JSON 两种模式。另有用例在核验和刷新概览之间连续停用两个无关目录，验证仍可用的片段能接续问答。普通网络错误不能触发自动重发。
 
@@ -65,21 +67,36 @@ cp desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs deskt
 
 第 4 项采用与第二轮评审不同的预期。用户提问属于会话，沿用会话隔离和最近三轮限制。资料库版本用于检查资料，无法核验的回答、统计和摘录不能发送。原测试里要求请求发出时本地已经删除旧问答的断言移到了模型输入和成功后的本地记录上。原来要求用户提问随来源一起消失的断言改为分别核对用户原话和资料内容。
 
+### 5. 模型看到两份资料，只标注一份
+
+1. 在同一资料会话中提问“报告要求是什么？”。检索得到不同目录的 A 和 B，只有 A 含有 `SYNTHETIC_A_913`，问题和 B 均不含该标记。模拟模型复述标记并给出 B 的内容，正文和引用数组均只标注 B。将第一轮实际返回的回答和引用传给第二轮。
+2. 逐次检查追问期间的完整模型请求。请求应有原问题和宿主刚核验的 B 摘录，不含 A 的标记、旧回答或本地引用 ID。旧引用编号只在对话部分检查，系统提示自带固定的引用格式示例。旧回答仍可在本机查看。
+3. 桌面端第 14 至 16 次请求覆盖停用 A。第 15 次确认两个摘录均已到达模拟模型，回答只标注 B。停用 A 后，第 16 次请求不能出现 A 的标记。第 17 次编辑重发失败后，仍可从原回答打开 B。
+4. 第 19 至 21 次请求在新会话重复上述过程。这次直接改写 A 文件，不重扫目录。核对目录版本相同、A 的来源已失效且 B 仍有效，再检查实际发出的追问。版本相同也不能证明模型已完整标注所有来源。
+
+这里防止的是旧资料随历史回答再次发送。首次展示的回答仍由模型生成，程序无法判断每一句是否漏标。
+
 ## 验证结果
 
 本地环境为 Linux x86-64、Node 24.24.0、pnpm 11.25.0 和 Electron 43.3.0。桌面端使用 Xvfb。验证未使用真实模型或用户档案。
 
 | 验证项 | 对照版本 | 本次复测 |
 | --- | --- | --- |
+| 历史引用漏标，四个针对性测试文件 | 7bbb43d 通过 58 项，失败 4 项 | 62 项通过 |
+| 漏标来源的桌面验证 | 7bbb43d 第 16 次请求重发了 A 的标记 | 第 16 和 21 次请求保留 B 的有效摘录，不含 A 的标记 |
 | 编辑失败和提问保留，四个针对性测试文件 | d55a108 通过 51 项，失败 9 项 | 60 项通过 |
 | 桌面端编辑失败和重试 | d55a108 在第 17 次请求等待期间已丢失原问答和引用 | 第 17 次失败后历史仍完整，第 18 次成功后才替换 |
 | 逐项过滤，四个针对性测试文件 | a082ecd 通过 43 项，新增 12 项全部失败 | 55 项全部通过 |
 | 停止和编辑的历史测试 | 37b77eb 通过 3 项，新增 6 项全部失败 | 9 项全部通过 |
 | 桌面端中途停用目录 | 61aab24 重发旧片段，a082ecd 中断整轮 | 第 10 次请求只含仍可用的资料 |
 | 桌面端停止与编辑 | 37b77eb 停止后无法再找到提问 A | 第 11 至 13 次请求和保存的历史均符合预期 |
-| `pnpm module:assistant:test` | d55a108 通过 74 项 | 79 项通过 |
+| `pnpm module:assistant:test` | 7bbb43d 通过 79 项 | 81 项通过 |
 | `pnpm module:knowledge:test` | a082ecd 通过 184 项 | 187 项通过 |
 | `pnpm test` | 77 个脚本通过 | 78 个脚本通过 |
+
+第三轮在 7bbb43d 上运行新测试，两个两轮用例和两条原样回放旧回答的预期均失败。首次修复后，测试把系统提示里的固定示例 `[E2]` 当成了历史引用。调整为对完整请求检查 A 的标记，对对话部分另查旧引用编号。严格 Oxlint 还发现模拟端口提取了未绑定的方法，已改成直接提供模拟实现。
+
+同版本桌面用例首次只捕获两次请求。为两组用例分别指定追问，并等待同一轮次的提问和回答保存后再读请求。复测时还发现启用目录的课程名会正常出现在概览中。停用目录后整份请求不得有此名称，仅修改文件时则检查历史消息不含该名称。两种场景都对完整请求检查文件名、正文、测试标记和旧回答。
 
 第二轮首次对照使用 59 项测试，在 d55a108 上 51 项通过、8 项失败。补测重发期间目标消失后，发现规划历史起点会从 2 变成 0。改为在提交前再次读取当前聊天记录并核对目标，补测通过。最终 60 项在旧版对照有 9 项失败，包含上述产品预期调整。严格 Oxlint 首次检查报告测试名称的类型不明确，改用具名字段后复测。此前各阶段的统计按对应提交保留。
 

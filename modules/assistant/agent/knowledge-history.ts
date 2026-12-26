@@ -6,7 +6,7 @@ type HistoryReply = {
   role: 'assistant';
   text: string;
   knowledgeRevision?: string;
-  citations?: { citationId: string; title: string }[];
+  citations?: { citationId: string }[];
 };
 export type KnowledgeHistoryItem = HistoryQuestion | HistoryReply;
 
@@ -42,15 +42,13 @@ export function verifiedHistory(exchanges: Exchange[], check: KnowledgeContextRe
     if (!reply) {
       content = '已停止生成。';
     } else if (reply.citations?.length) {
+      // The model may have used uncited sources, even if every listed citation
+      // is still valid. Only the rechecked excerpts can be replayed.
       const fragments = reply.citations.flatMap(({ citationId }) => {
         const current = live.get(citationId);
         return current ? [current.text] : [];
       });
-      // A valid duplicate may have a new filename. Old prose can mention the retired one.
-      const intact = fragments.length === reply.citations.length
-        && reply.citations.every(({ citationId, title }) => live.get(citationId)?.title === title);
-      if (intact) content = reply.text;
-      else if (fragments.length) content = '上次回答的来源有变化。仍可核对的原文如下。\n' + fragments.join('\n');
+      if (fragments.length) content = '上轮引用中仍可核对的原文摘录。\n' + fragments.join('\n');
     } else if (reply.knowledgeRevision === check.accessRevision) {
       // Uncited catalog statistics are only valid for the original snapshot.
       content = reply.text;

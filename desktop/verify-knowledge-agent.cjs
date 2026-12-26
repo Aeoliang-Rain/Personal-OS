@@ -278,7 +278,65 @@ void test('catalog replies use local course and title data without treating it a
   }
 });
 
-void test('filter prior answers by live citations, retaining verified excerpts from a mixed answer only', async () => {
+const verified = text => '上轮引用中仍可核对的原文摘录。\n' + text;
+
+for (const sameRevision of [false, true]) {
+  const change = sameRevision ? 'unreported file change' : 'folder disablement';
+  void test(`a valid B citation cannot replay uncited A after ${change}`, async () => {
+    const marker = 'SYNTHETIC_A_913';
+    const excerpt = '交报告';
+    const original = marker + '，交报告。[E2]';
+    const evidence = [marker, excerpt].map((text, index) => {
+      const item = fragment(index + 1);
+      item.title = index ? 'B.pdf' : 'A.pdf';
+      item.text = text;
+      item.source.fileHash += index;
+      item.source.documentId += index;
+      item.source.contentFingerprint += index;
+      item.source.locator.endOffset = text.length;
+      return item;
+    });
+    const first = mock([invoke(search('both')), answer(original, 'E2')], () => ({ data: { count: 2 }, evidence }));
+    first.options.knowledge.checkKnowledgeContext = async ({ sources }) => ({
+      accessRevision, validCitations: [], sourceTitles: sources.map(source => evidence[source.pageNumber - 1].title),
+    });
+    const reply = await first.run();
+    const shown = JSON.parse(first.turns[1].messages.at(-1).content).evidence;
+    assert.deepEqual(shown.map(item => [item.id, item.text]), [['E1', marker], ['E2', excerpt]]);
+    assert.doesNotMatch(JSON.stringify(first.turns[0]), /SYNTHETIC_A_913/);
+    assert.equal(reply.text, original);
+    assert.deepEqual(structuredClone(reply.citations), [{ id: 'E2', title: 'B.pdf', page: 2, citationId: 'citation-2' }]);
+
+    const revision = sameRevision ? accessRevision : 'new-revision';
+    const next = mock([invoke(search('more')), answer('交报告。[E1]', 'E1')]);
+    next.options.knowledge.knowledgeTool = async request => request.name === 'knowledge_catalog'
+      ? { ...catalog, accessRevision: revision }
+      : { accessRevision: revision, data: { count: 1 }, evidence: [evidence[1]] };
+    const checks = [];
+    next.options.knowledge.checkKnowledgeContext = async input => {
+      checks.push(structuredClone(input));
+      return { accessRevision: revision, validCitations: [{ citationId: 'citation-2', title: 'B.pdf', text: excerpt }],
+        sourceTitles: input.sources.map(() => 'B.pdf') };
+    };
+    next.options.question = '还需要交什么？';
+    next.options.history = [{ role: 'user', text: first.options.question }, { role: 'assistant', ...reply }];
+    await next.run();
+    assert.equal(next.turns.length, 2);
+    assert.deepEqual(checks.map(input => input.citationIds), [['citation-2'], ['citation-2']]);
+    assert.doesNotMatch(JSON.stringify(next.turns), /SYNTHETIC_A_913|A\.pdf|citation-2/);
+    for (const turn of next.turns) {
+      // The system instructions contain a static [E2] example. No prior ID belongs in the conversation.
+      assert.doesNotMatch(JSON.stringify(turn.messages.slice(1)), /\[E2\]/);
+      assert.deepEqual(turn.messages.slice(1, 3), [
+        { role: 'user', content: first.options.question },
+        { role: 'assistant', content: verified(excerpt) },
+      ]);
+    }
+    assert.equal(next.options.history[1].text, original);
+  });
+}
+
+void test('rebuild all cited answers from verified excerpts, including partially available sources', async () => {
   const fixture = mock([answer('@count')]);
   const pair = (name, text, citationIds) => [
     { role: 'user', text: name }, { role: 'assistant', text, citations: citationIds.map(citationId => ({ citationId, title: '报告' })), knowledgeRevision: 'before' },
@@ -297,9 +355,9 @@ void test('filter prior answers by live citations, retaining verified excerpts f
   const history = fixture.turns[0].messages.slice(1, -1);
   assert.deepEqual(checks, [{ citationIds: ['live', 'disabled'], sources: [] }]);
   assert.deepEqual(history.filter(m => m.role === 'user').map(m => m.content), ['先前问题', '停用提问', '混合提问']);
-  assert.deepEqual(history.slice(0, 5).map(m => m.content), ['先前问题', '有效的历史回答。[E1]', '停用提问', unavailable, '混合提问']);
-  assert.match(history[5].content, /当前可核对的片段/);
-  assert.doesNotMatch(JSON.stringify(history), /不再提供|交织|disabled|live/);
+  const current = verified('当前可核对的片段。');
+  assert.deepEqual(history.map(m => m.content), ['先前问题', current, '停用提问', unavailable, '混合提问', current]);
+  assert.doesNotMatch(JSON.stringify(history), /有效的历史回答|不再提供|交织|disabled|live/);
 });
 
 void test('recheck same-version history and exclude the unavailable answer while retaining its question', async () => {

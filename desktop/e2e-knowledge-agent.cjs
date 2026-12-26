@@ -51,9 +51,12 @@ function provider() {
         });
       case 12: return respond({ content: JSON.stringify({ answer: '@catalog', citations: [] }) });
       case 13: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
-      case 14: return call('assignment', 'knowledge_search', { queries: ['交付要求'] });
-      case 15: return respond({ content: JSON.stringify({ answer: '已核对作业说明中的交付要求。[E1]', citations: ['E1'] }) });
-      case 16: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
+      case 14:
+      case 19: return call('assignment', 'knowledge_search', { queries: ['交付时间', '交付要求'] });
+      case 15:
+      case 20: return respond({ content: JSON.stringify({ answer: 'SYNTHETIC_A_913，已核对作业说明中的交付要求。[E2]', citations: ['E2'] }) });
+      case 16:
+      case 21: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
       case 17:
         await new Promise(resolve => {
           global.failEdit = resolve;
@@ -74,7 +77,8 @@ async function verify() {
   const folder = path.join(root, '合成资料');
   const other = path.join(root, '补充通知');
   fs.mkdirSync(other);
-  fs.writeFileSync(path.join(other, '课堂通知.md'), '交付时间为周三。');
+  const notice = path.join(other, '课堂通知.md');
+  fs.writeFileSync(notice, '交付时间为周三。SYNTHETIC_A_913');
   fs.mkdirSync(profile);
   fs.mkdirSync(folder);
   const assignment = path.join(folder, '作业说明.md');
@@ -208,7 +212,7 @@ async function verify() {
     const afterPause = await application.evaluate(() => global.requests.slice(9));
     assert.doesNotMatch(JSON.stringify(afterPause), /交付时间为周三/, 'A disabled source was replayed in a later model request');
     assert.equal(afterPause.length, 1, 'The turn should continue once using only the remaining evidence');
-    assert.doesNotMatch(JSON.stringify(afterPause), /课堂通知|补充通知|周三|停用前回声|repeat-paused|文末不应传输|[a-f0-9]{64}/);
+    assert.doesNotMatch(JSON.stringify(afterPause), /课堂通知|补充通知|周三|SYNTHETIC_A_913|停用前回声|repeat-paused|文末不应传输|[a-f0-9]{64}/);
     const refreshed = afterPause[0].messages;
     assert.doesNotMatch(refreshed.map(message => message.content).join('\n'), /"(?:total|searchable|count)":\s*2\b/);
     const current = refreshed.findLast(message => message.role === 'user' && message.content.includes('"question"'));
@@ -280,25 +284,48 @@ async function verify() {
     assert.deepEqual(saved.slice(0, -2), beforeEdit.slice(0, -2));
     assert.deepEqual(saved.slice(-2).map(message => message.text), [replacement, countReply]);
 
-    // An unrelated folder change must not discard an earlier answer with a still-valid citation.
+    // The model copies A but cites only B. A valid B citation cannot vouch for the entire reply.
     await button('退出资料问答').click();
     assert.equal((await setNoticeEnabled(true)).enabled, true);
     await button('问资料').click();
-    const assignmentQuestion = '只查作业说明，是否写有交付要求？';
+    const assignmentQuestion = '报告要求是什么？';
+    const mixedAnswer = 'SYNTHETIC_A_913，已核对作业说明中的交付要求。[E2]';
     await send(assignmentQuestion);
-    await page.getByText('已核对作业说明中的交付要求。[E1]', { exact: true }).waitFor();
+    await page.getByText(mixedAnswer, { exact: true }).waitFor();
     assert.equal((await setNoticeEnabled(false)).enabled, false);
     const followUp = '现在一共有多少份资料？';
-    await send(followUp);
-    await page.waitForFunction(async text => (await window.qishiDesktop.loadState()).chatHistory?.at(-2)?.text === text, followUp);
+    async function sendFollowUp(text) {
+      await send(text);
+      await page.waitForFunction(async question => {
+        const history = (await window.qishiDesktop.loadState()).chatHistory;
+        return history?.at(-2)?.text === question && history.at(-1).role === 'assistant'
+          && history.at(-2).knowledgeTurnId === history.at(-1).knowledgeTurnId;
+      }, text);
+    }
+    await sendFollowUp(followUp);
     const finalTurns = await application.evaluate(() => global.requests.slice(13));
-    assert.equal(finalTurns.length, 3);
-    assert.equal(JSON.parse(finalTurns[0].messages.at(-1).content).overview.data.total, 2);
-    const last = finalTurns[2].messages;
-    assert.equal(JSON.parse(last.at(-1).content).overview.data.total, 1);
-    assert.ok(last.some(message => message.role === 'user' && message.content.includes(assignmentQuestion)));
-    assert.ok(last.some(message => message.role === 'assistant' && message.content.includes('已核对作业说明中的交付要求')));
-    assert.doesNotMatch(JSON.stringify(last), /课堂通知|交付时间为周三/);
+    function checkReplay(turns, expectedTotal) {
+      assert.equal(turns.length, 3);
+      assert.equal(JSON.parse(turns[0].messages.at(-1).content).overview.data.total, 2);
+      assert.doesNotMatch(JSON.stringify(turns[0]), /SYNTHETIC_A_913/);
+      const evidence = JSON.parse(turns[1].messages.at(-1).content).evidence;
+      assert.deepEqual(evidence.map(item => item.id), ['E1', 'E2']);
+      assert.match(evidence[0].title, /课堂通知/);
+      assert.match(evidence[0].text, /SYNTHETIC_A_913/);
+      assert.match(evidence[1].title, /作业说明/);
+      assert.match(evidence[1].text, /交付要求甲甲甲/);
+      assert.doesNotMatch(evidence[1].text, /SYNTHETIC_A_913/);
+      const last = turns[2].messages;
+      assert.equal(JSON.parse(last.at(-1).content).overview.data.total, expectedTotal);
+      assert.ok(last.some(message => message.role === 'user' && message.content.includes(assignmentQuestion)));
+      assert.doesNotMatch(JSON.stringify(turns[2]), /SYNTHETIC_A_91[34]|课堂通知|交付时间为周[三四]|已核对作业说明中的交付要求/);
+      // An edited file does not disable the directory. Its course may still appear in the catalog.
+      if (expectedTotal === 1) assert.doesNotMatch(JSON.stringify(turns[2]), /补充通知/);
+      assert.doesNotMatch(JSON.stringify(last.slice(1, -1)), /补充通知/);
+      assert.ok(last.some(message => message.role === 'assistant' && message.content.includes('交付要求甲甲甲')));
+      return evidence;
+    }
+    const evidence = checkReplay(finalTurns, 1);
     assert.equal((await savedHistory()).at(-1).text, countReply);
 
     // A replacement may exclude its target from the model, but only a successful reply can replace it locally.
@@ -306,10 +333,12 @@ async function verify() {
     const target = baseline.at(-4), oldAnswer = baseline.at(-3);
     assert.equal(target.text, assignmentQuestion);
     assert.equal(oldAnswer.knowledgeTurnId, target.knowledgeTurnId);
-    assert.equal(oldAnswer.text, '已核对作业说明中的交付要求。[E1]');
+    assert.equal(oldAnswer.text, mixedAnswer);
+    assert.deepEqual(oldAnswer.citations.map(item => item.id), ['E2']);
+    assert.equal(oldAnswer.citations[0].title, evidence[1].title);
     assert.ok(oldAnswer.citations[0].citationId);
     const originalAnswer = page.locator('.chat-message.assistant').filter({ hasText: oldAnswer.text });
-    const originalSource = originalAnswer.locator('.answer-sources button').filter({ hasText: '[E1]' });
+    const originalSource = originalAnswer.locator('.answer-sources button').filter({ hasText: '[E2]' });
     const composer = page.getByLabel('AI 消息', { exact: true });
     const independentDraft = '独立草稿，稍后再发送';
     const editedQuestion = '重新统计当前启用的资料总数';
@@ -329,6 +358,7 @@ async function verify() {
       assert.equal(JSON.parse(messages.at(-1).content).question, editedQuestion);
       assert.ok(messages.slice(1, -1).some(message => message.role === 'user' && message.content.includes(followUp)));
       const sent = JSON.stringify(messages);
+      assert.doesNotMatch(sent, /SYNTHETIC_A_913|交付要求甲甲甲/);
       assert.ok(!sent.includes(assignmentQuestion) && !sent.includes(oldAnswer.text));
       assert.ok(!sent.includes(independentDraft) && !sent.includes(oldAnswer.citations[0].citationId));
     }
@@ -361,8 +391,32 @@ async function verify() {
     assert.equal(await originalAnswer.count(), 0);
     assert.equal(await editor.count(), 0);
     assert.equal(await composer.inputValue(), independentDraft);
+
+    // Repeat with A edited on disk and no rescan. Its anchor fails without rotating the revision.
+    await button('退出资料问答').click();
+    await button('问资料').click();
+    await send(assignmentQuestion);
+    await page.getByText(mixedAnswer, { exact: true }).waitFor();
+    const anchors = await page.evaluate(async () => {
+      const data = await window.qishiDesktop.knowledge.knowledgeTool({
+        name: 'knowledge_search', args: { queries: ['交付时间', '交付要求'] },
+      });
+      return { revision: data.accessRevision, sources: data.evidence.map(item => item.source) };
+    });
+    fs.writeFileSync(notice, '交付时间为周四。SYNTHETIC_A_914');
+    const checked = await page.evaluate(sources => window.qishiDesktop.knowledge.checkKnowledgeContext({
+      citationIds: [], sources,
+    }), anchors.sources);
+    assert.equal(checked.accessRevision, anchors.revision);
+    assert.deepEqual(checked.sourceTitles, [null, evidence[1].title]);
+    await sendFollowUp('再核对一次，还有几份资料？');
+    checkReplay(await application.evaluate(() => global.requests.slice(18)), 2);
+    const history = await savedHistory();
+    assert.equal(history.at(-3).text, mixedAnswer);
+    assert.deepEqual(history.at(-3).citations.map(item => item.id), ['E2']);
+    assert.equal(history.at(-1).knowledgeRevision, anchors.revision);
     assert.deepEqual(errors, []);
-    console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat, mid-turn folder disablement, stop/continue and edit/resend');
+    console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat, mid-turn folder disablement, uncited sources after disablement or file edits, stop/continue and edit/resend');
   } finally {
     await application?.close();
     fs.rmSync(root, { recursive: true, force: true });
