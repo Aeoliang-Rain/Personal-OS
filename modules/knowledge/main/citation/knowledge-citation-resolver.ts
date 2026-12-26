@@ -7,12 +7,17 @@ import { verifyCitationSource } from './citation-source';
 export class KnowledgeCitationResolver {
   constructor(private readonly store: CitationStore, private readonly getFile: (hash: string) => KnowledgeFile | null,
     private readonly getFolders: () => KnowledgeFolder[]) {}
-  private async resolveSource(source: KnowledgeCitationSource): Promise<CitationResolution> {
+  async resolveSource(source: KnowledgeCitationSource): Promise<CitationResolution> {
     const checked = this.store.inspect(source);
     if (!checked.valid) return checked;
     const file = this.getFile(source.fileHash);
     if (!file?.locations.length) return { ...checked, status: 'missing_document', valid: false, reason: '文件没有当前索引位置', fragment: null, pageNumber: null, sourceType: null };
-    const current = await verifyCitationSource(file, this.getFolders());
+    // Filter before the bounded location check, even when the same bytes exist in several roots.
+    const folders = this.getFolders().filter(folder => folder.enabled && folder.lastScanTime);
+    const enabled = new Set(folders.map(folder => folder.id));
+    const current = await verifyCitationSource({
+      ...file, locations: file.locations.filter(location => enabled.has(location.sourceFolderId)),
+    }, folders);
     if (current.status !== 'valid') return { ...checked, ...current, valid: false, fragment: null, pageNumber: null, sourceType: null };
     // Parser completions can run during disk I/O. Never return a previously checked fragment.
     const latest = this.store.inspect(source);

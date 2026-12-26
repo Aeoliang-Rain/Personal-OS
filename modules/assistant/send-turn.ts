@@ -14,6 +14,8 @@ import { type PlanningServiceResult } from './planning/service/types';
 import { invalidatePlanningDraft } from './planning/service/planning-dialogue';
 import { runPlanningAgent } from './planning';
 import { ConversationResponseError } from '../../shared/ai-provider/conversation-response';
+import type { KnowledgeAgentOptions } from './agent/knowledge-agent';
+import { runKnowledgeAgent } from './agent/knowledge-agent';
 import { needsInterpretation } from './routing';
 import type { AgentContextReader, AgentProposalBasis } from './planning/service/types';
 import type { StudyTask, TaskDraft } from '../tasks';
@@ -28,6 +30,7 @@ type ChatMessageSetter = Setter<ChatMessage[]>;
 type ScheduleSnapshot = { courses: (Course & {fallbackEnd: string})[]; events: {id:string;title:string;date:string;startTime:string;endTime:string;endDate?:string;completed?:boolean;fixed?:boolean}[] };
 
 export type TurnPorts = {
+  knowledgeTurn?: Omit<KnowledgeAgentOptions, 'question' | 'history' | 'signal'> & { session: string; isCurrent: () => boolean };
   chatInput: string;
   chatBusy: boolean;
   proposalBusy: boolean;
@@ -87,7 +90,7 @@ export type TurnPorts = {
 };
 
 export async function sendAssistantTurn({
-  chatInput, chatBusy, proposalBusy, chatMessages, setChatMessages,
+  knowledgeTurn, chatInput, chatBusy, proposalBusy, chatMessages, setChatMessages,
   setChatInput, setChatBusy, characterReaction, providerRequest, setCanCancelProvider,
   planningDialogue, aiReady, planningContextStart, appendChatMessage, studyTasks,
   saveQueue, calendarRevision, readCaptureTasks, getAiScheduleSnapshot, annotations,
@@ -106,8 +109,12 @@ export async function sendAssistantTurn({
     if (!text || chatBusy || proposalBusy) return;
     const requestedAt = new Date();
     const requestDate = shanghaiClock(requestedAt).date;
-    const nextMessages: ChatMessage[] = [...chatMessages, timestampChatMessage({ role: 'user', text }, requestedAt)];
-    setChatMessages(nextMessages);
+    const messages = [...chatMessages, timestampChatMessage({
+      role: 'user', text, ...(knowledgeTurn && { knowledgeSession: knowledgeTurn.session }),
+    }, requestedAt)];
+    setChatMessages(messages);
+    // Preserve absolute history indices for the planner even when scoped turns are interleaved.
+    const nextMessages = messages.slice(planningContextStart.current).filter(message => !message.knowledgeSession);
     setChatInput('');
     setChatBusy(true);
     const feedback = characterReaction.startRequest(text);
@@ -124,6 +131,36 @@ export async function sendAssistantTurn({
 
     try {
 
+      if (knowledgeTurn) {
+        const { session, isCurrent, ...ports } = knowledgeTurn;
+        const controller = new AbortController();
+        providerRequest.current = controller;
+        setCanCancelProvider(true);
+        const previous = chatMessages.filter(message => message.knowledgeSession === session);
+        const timeout = setTimeout(() => controller.abort('timeout'), 90_000);
+        try {
+          const result = await runKnowledgeAgent({
+            ...ports, question: text, signal: controller.signal,
+            history: previous.slice(0, previous.findLastIndex(message => message.role === 'assistant') + 1)
+              .map(({ role, text }) => ({ role, text })),
+          });
+          controller.signal.throwIfAborted();
+          if (!isCurrent()) throw Error('资料档案已切换，请重新提问');
+          appendChatMessage(setChatMessages, { role: 'assistant', knowledgeSession: session, ...result });
+          feedback.answer();
+        } catch (error) {
+          feedback.failed();
+          const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : '请稍后重试';
+          showNotice(controller.signal.reason === 'timeout' ? '资料问答超时，请缩小检索范围后重试' : controller.signal.aborted ? '已取消资料问答' : `资料问答未完成，${detail}`);
+          setChatInput(current => current || text);
+        } finally {
+          clearTimeout(timeout);
+          providerRequest.current = null;
+          setCanCancelProvider(false);
+        }
+        return;
+      }
+
       const agentClock = () => new Date().toISOString();
       const readAgentContext = getAgentContext(agentClock);
       const turnIntent = routeConversationIntent(text, planningDialogue.current);
@@ -132,7 +169,7 @@ export async function sendAssistantTurn({
       let continuation: string | undefined;
       if (aiReady && !leavePlanning && (['support', 'advice', 'chat'].includes(turnIntent) || dialogue && turnIntent === 'unknown')) {
         const detail = await readDetail();
-        const history = nextMessages.slice(Math.max(planningContextStart.current, nextMessages.length - 12))
+        const history = nextMessages.slice(-12)
           .map(message => ({ role: message.role, text: chatMessageContext(message, message.text) }));
         const raw = await ask(JSON.stringify(history), conversationTurnInstructions(detail, turnIntent, dialogue));
         const result = parseConversationResult(raw, [text], [], requestDate, { intent: turnIntent, dialogue });
@@ -158,7 +195,7 @@ export async function sendAssistantTurn({
           unresolvedTarget: taskReferenceUnclear.current, pendingTask: taskCapture?.draft,
           pendingChoice: pendingTaskAction?.candidates.map(task => task.id), proposal: batchActions,
           dialogue: planningDialogue.current, responseDetail: detail,
-          history: nextMessages.slice(Math.max(planningContextStart.current, nextMessages.length - 12), -1).map(message => ({ role: message.role, text: chatMessageContext(message, message.text) })),
+          history: nextMessages.slice(-12, -1).map(message => ({ role: message.role, text: chatMessageContext(message, message.text) })),
           message: text,
         };
         const raw = await ask(JSON.stringify(facts), interpretationInstructions);
@@ -324,7 +361,7 @@ export async function sendAssistantTurn({
           } finally { proposalLock.current = false; }
         }
         if (agent.status === 'cancelled') {
-          planningContextStart.current = nextMessages.length;
+          planningContextStart.current = messages.length;
           setAiSchedulingTaskId(null);
           setProposalError('');
         }

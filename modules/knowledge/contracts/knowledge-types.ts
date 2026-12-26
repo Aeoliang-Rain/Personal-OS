@@ -1,3 +1,4 @@
+import type { KnowledgeToolRequest, KnowledgeToolResult } from './retrieval';
 import type { DocumentContent, DocumentStatus } from './parser/document-types';
 import type { ClassificationRecord, ClassificationReview, ClassificationView, KnowledgeCategory } from './classification/classification-types';
 import type { KnowledgeSearchIndexInfo, KnowledgeSearchQuery, KnowledgeSearchResult, KnowledgeSourceInfo } from './search/search-types';
@@ -65,6 +66,7 @@ export type KnowledgeLookup = Pick<KnowledgeDesktopApi, 'listFiles' | 'searchFil
 
 /** The renderer cannot pass arbitrary paths: adding a folder always uses the native chooser. */
 export interface KnowledgeDesktopApi {
+  knowledgeTool(request: KnowledgeToolRequest): Promise<KnowledgeToolResult>;
   addFolder(): Promise<KnowledgeFolder | null>;
   removeFolder(id: string): Promise<void>;
   setFolderEnabled(id: string, enabled: boolean): Promise<KnowledgeFolder>;

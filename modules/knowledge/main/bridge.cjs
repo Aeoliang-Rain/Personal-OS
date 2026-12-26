@@ -67,6 +67,7 @@ function registerKnowledgeBridge({
     'classifier-info': () => getManager().getClassifierInfo(),
     'set-category': (hash, category, basedOnId) => getManager().setFileCategory(hash, category, basedOnId),
     'clear-category': hash => getManager().clearFileCategory(hash),
+    'tool': request => getManager().knowledgeTool(request),
     'search-documents': options => getManager().searchDocuments(options),
     'search-info': () => getManager().getSearchIndexInfo(),
     'rebuild-search': () => getManager().rebuildSearchIndex(),

@@ -8,6 +8,6 @@ const view = {
 } satisfies RendererContribution<ComponentProps<typeof ChatLog>>;
 
 export const assistant = {
-  id: 'assistant', contractVersion: 1, requires: [], optional: [],
+  id: 'assistant', contractVersion: 1, requires: [], optional: ['knowledge'],
   pages: [view], navigation: [], dashboardCards: [],
 } as const satisfies ModuleManifest;

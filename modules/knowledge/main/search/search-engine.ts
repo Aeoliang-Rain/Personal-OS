@@ -6,8 +6,10 @@ import type { KnowledgeSearchQuery, KnowledgeSearchResult } from '../../contract
 import { contentFingerprint, createLocator, fragmentFromSource } from '../citation/citation-fragment';
 import { ANALYSIS_VERSION, type DocumentCategory } from '../../contracts/analysis/analysis-types';
 
+export type SearchScope = { folderIds: string[]; fileHashes?: string[] };
+
 /** Runs in a read-only Worker. A single read transaction keeps counts/results on one snapshot. */
-export function searchDocumentPages(filename: string, options: KnowledgeSearchQuery): KnowledgeSearchResult {
+export function searchDocumentPages(filename: string, options: KnowledgeSearchQuery, scope?: SearchScope): KnowledgeSearchResult {
   const request = normalizeSearchQuery(options);
   const { query, category, folderId, limit, offset, terms, match } = request;
   const empty = { query, limit, offset, hits: [], totalPages: 0, totalFiles: 0 };
@@ -22,6 +24,16 @@ export function searchDocumentPages(filename: string, options: KnowledgeSearchQu
     for (const term of terms) { conditions.push('instr(lower(p.content),lower(?))>0'); params.push(term); }
     if (folderId) {
       conditions.push('EXISTS(SELECT 1 FROM knowledge_file_locations l WHERE l.file_id=f.id AND l.folder_id=?)'); params.push(folderId);
+    }
+    // Rank across the entire active library, excluding inactive roots before LIMIT.
+    if (scope) {
+      conditions.push(`EXISTS(SELECT 1 FROM knowledge_file_locations l WHERE l.file_id=f.id
+        AND l.folder_id IN (SELECT value FROM json_each(?)))`);
+      params.push(JSON.stringify(scope.folderIds));
+      if (scope.fileHashes) {
+        conditions.push('d.file_hash IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(scope.fileHashes));
+      }
     }
     const effectiveCategory = "COALESCE(o.category,r.category,CASE WHEN ap.status='completed' THEN ap.category END,json_extract(c.result_json,'$.category'))";
     if (category === 'unclassified') conditions.push(`${effectiveCategory} IS NULL`);

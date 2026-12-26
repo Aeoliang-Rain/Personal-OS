@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('qishiDesktop', {
     getClassifierInfo: () => ipcRenderer.invoke('qishi:knowledge:classifier-info'),
     setFileCategory: (hash, category, basedOnId) => ipcRenderer.invoke('qishi:knowledge:set-category', hash, category, basedOnId),
     clearFileCategory: hash => ipcRenderer.invoke('qishi:knowledge:clear-category', hash),
+    knowledgeTool: request => ipcRenderer.invoke('qishi:knowledge:tool', request),
     searchDocuments: options => ipcRenderer.invoke('qishi:knowledge:search-documents', options),
     getSearchIndexInfo: () => ipcRenderer.invoke('qishi:knowledge:search-info'),
     rebuildSearchIndex: () => ipcRenderer.invoke('qishi:knowledge:rebuild-search'),

@@ -7,6 +7,8 @@ import type { DocumentExecutor, ParserFile } from '../contracts/parser/document-
 import { ClassificationQueue } from './classification/classification-queue';
 import { createClassificationProvider } from './classification/classification-provider';
 import type { ClassificationAiConfig, ClassificationProvider, KnowledgeCategory } from '../contracts/classification/classification-types';
+import type { KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
+import { runKnowledgeTool } from './retrieval';
 import { SearchService } from './search/search-service';
 import { checkSearchSource } from './search/search-source';
 import type { KnowledgeSearchQuery } from '../contracts/search/search-types';
@@ -292,6 +294,11 @@ export class KnowledgeManager {
     }
       result.remaining = this.database.profiles.candidates(folderId, 1).total; return result;
     });
+  }
+  knowledgeTool(request: KnowledgeToolRequest): Promise<KnowledgeToolResult> {
+    // Serialize with folder rescans and enable/disable changes.
+    return this.enqueue(() => runKnowledgeTool(request, this.database, this.searchService,
+      this.citationResolver, () => this.listKnowledgeCourses()));
   }
   searchDocuments(options: KnowledgeSearchQuery) { return this.searchService.search(options); }
   createCitation(source: KnowledgeCitationSource) { return this.enqueue(() => this.citationResolver.createCitation(source)); }

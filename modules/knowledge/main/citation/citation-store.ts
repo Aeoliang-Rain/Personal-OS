@@ -67,6 +67,24 @@ export class CitationStore {
     return { status: 'valid', valid: true, citation: null, file: null, pageNumber: source.pageNumber, sourceType: row.parser_type,
       fragment: { ...fragmentFromSource(source), text: page.text } };
   }
+  /** Bound the text in SQLite before it enters the main process. The anchor has
+   * already been checked against the current file, page and parser version. */
+  readWindow(source: KnowledgeCitationSource, direction: 'before' | 'around' | 'after', size: number) {
+    const { startOffset, endOffset } = source.locator;
+    const key = [source.documentId, source.pageNumber] as const;
+    const page = this.db.prepare('SELECT length(content) AS n FROM knowledge_document_pages WHERE document_id=? AND page_number=?')
+      .get(...key) as { n: number } | undefined;
+    if (!page) throw new Error('引用页已失效');
+    const center = Math.floor((startOffset + endOffset - size) / 2);
+    const start = direction === 'after' ? endOffset : direction === 'before' ? Math.max(0, startOffset - size)
+      : Math.max(0, Math.min(page.n - size, center));
+    const end = direction === 'before' ? startOffset : Math.min(page.n, start + size);
+    const row = this.db.prepare(`SELECT substr(content,?,?) AS text,
+      1+length(substr(content,1,?))-length(replace(substr(content,1,?),char(10),'')) AS line
+      FROM knowledge_document_pages WHERE document_id=? AND page_number=?`)
+      .get(start + 1, end - start, start, start, ...key) as { text: string; line: number };
+    return { ...row, start, before: start > 0, after: end < page.n };
+  }
   create(source: KnowledgeCitationSource): KnowledgeCitation {
     const checked = this.inspect(source);
     if (!checked.valid) throw new Error(`无法创建引用：${checked.reason}`);

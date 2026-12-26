@@ -17,7 +17,7 @@ export function createExplorerSchema(db: DatabaseSync) {
 }
 type Row = { folder_id: string; path_key: string; parent_key: string; path: string; name: string; kind: ExplorerNode['kind']; file_hash: string | null;
   extension: string; size: number; modified_at: string; missing: number; recognized_hash: string | null };
-export type ExplorerSnapshot = ExplorerNode & { cachedCategory: string | null; manualCategory: string | null; legacyCategory: string | null;
+export type ExplorerSnapshot = ExplorerNode & { documentTitle: string | null; cachedCategory: string | null; manualCategory: string | null; legacyCategory: string | null;
   cachedCourse: string | null; manualCourse: string | null; confidence: number | null; contentCourses: string[]; documentStatus: string | null; parserVersion: string | null; assignmentCount: number; hasAssignment: boolean };
 function node(row: Row): ExplorerNode { return { folderId: row.folder_id, key: row.path_key, parentKey: row.parent_key, path: row.path, name: row.name, kind: row.kind,
   hash: row.file_hash, extension: row.extension, size: row.size, modifiedAt: row.modified_at, missing: !!row.missing, recognizedHash: row.recognized_hash }; }
@@ -51,8 +51,11 @@ export class ExplorerStore {
   directories(folderId: string) { return (this.db.prepare("SELECT * FROM knowledge_explorer_nodes WHERE folder_id=? AND kind='directory' ORDER BY path_key").all(folderId) as Row[]).map(node); }
   get(folderId: string, key: string) { const row = this.db.prepare('SELECT * FROM knowledge_explorer_nodes WHERE folder_id=? AND path_key=?').get(folderId, key) as Row | undefined; return row ? node(row) : null; }
   markRecognized(hash: string) { this.db.prepare('UPDATE knowledge_explorer_nodes SET recognized_hash=? WHERE file_hash=? AND missing=0').run(hash, hash); }
-  snapshot(folderId: string): ExplorerSnapshot[] {
+  snapshot(folderId: string, includeTitles = false): ExplorerSnapshot[] {
     const rows = this.db.prepare(`SELECT n.*,d.status AS document_status,d.parser_version,
+      CASE WHEN ? AND d.status='completed' AND NOT EXISTS (
+        SELECT 1 FROM knowledge_file_locations l WHERE l.file_id='knowledge_'||n.file_hash AND l.folder_id<>n.folder_id
+      ) THEN d.title END AS document_title,
       p.category AS cached_category,p.course_name AS cached_course,p.confidence,p.hints_json,
       o.category AS manual_category,o.course_name AS manual_course,r.category AS legacy_category,
       COALESCE(s.n,0) AS assignment_count,COALESCE(s.has_assignment,0) AS has_assignment
@@ -62,9 +65,9 @@ export class ExplorerStore {
       LEFT JOIN knowledge_classification_reviews r ON r.file_hash=n.file_hash
       LEFT JOIN (SELECT file_hash,source_parser_version,count(*) AS n,max(section_type='assignment') AS has_assignment FROM knowledge_assignment_sections
         WHERE status IN ('candidate','confirmed') GROUP BY file_hash,source_parser_version) s ON s.file_hash=n.file_hash AND s.source_parser_version=d.parser_version AND d.parser_version=?
-      WHERE n.folder_id=?`).all(CURRENT_PARSER_VERSION, ANALYSIS_VERSION, CURRENT_PARSER_VERSION, folderId) as
-      (Row & { document_status: string | null; parser_version: string | null; cached_category: string | null; cached_course: string | null; confidence: number | null; manual_category: string | null; manual_course: string | null; legacy_category: string | null; hints_json: string | null; assignment_count: number; has_assignment: number })[];
-    return rows.map(row => ({ ...node(row), cachedCategory: row.cached_category, manualCategory: row.manual_category, legacyCategory: row.legacy_category,
+      WHERE n.folder_id=?`).all(Number(includeTitles), CURRENT_PARSER_VERSION, ANALYSIS_VERSION, CURRENT_PARSER_VERSION, folderId) as
+      (Row & { document_title: string | null; document_status: string | null; parser_version: string | null; cached_category: string | null; cached_course: string | null; confidence: number | null; manual_category: string | null; manual_course: string | null; legacy_category: string | null; hints_json: string | null; assignment_count: number; has_assignment: number })[];
+    return rows.map(row => ({ ...node(row), documentTitle: row.document_title, cachedCategory: row.cached_category, manualCategory: row.manual_category, legacyCategory: row.legacy_category,
       cachedCourse: row.cached_course, manualCourse: row.manual_course, confidence: row.confidence, contentCourses: row.hints_json ? JSON.parse(row.hints_json).contentCourses ?? [] : [],
       documentStatus: row.document_status, parserVersion: row.parser_version, assignmentCount: row.document_status === 'completed' ? row.assignment_count : 0, hasAssignment: !!row.has_assignment }));
   }

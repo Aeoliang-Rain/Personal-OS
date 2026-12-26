@@ -1,0 +1,23 @@
+.knowledge-trigger, .knowledge-mode button, .answer-sources button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.knowledge-trigger { align-self: flex-start; }
+.knowledge-mode, .answer-sources { min-width: 0; font-size: 13px; }
+.knowledge-controls, .answer-sources { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.knowledge-mode select { max-width: 55%; font-size: 12px; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 8px; padding: 5px; }
+.knowledge-mode small, .answer-sources output { display: block; margin-top: 5px; overflow-wrap: anywhere; color: var(--color-text-secondary); line-height: 1.5; }
+.answer-sources { margin-top: 8px; }
+.answer-sources button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.answer-sources blockquote { margin: 4px 0; width: 100%; padding: 8px 12px; border-left: 3px solid var(--color-border); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.answer-sources blockquote button { display: block; margin-top: 8px; }
+.knowledge-trigger:hover, .answer-sources button[aria-pressed="true"] { background: var(--color-emphasis-bg); color: var(--color-emphasis-text); }

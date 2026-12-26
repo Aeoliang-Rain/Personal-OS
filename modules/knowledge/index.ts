@@ -5,5 +5,6 @@ export type * from './contracts/search/search-types';
 export type * from './contracts/assignment/assignment-types';
 export type * from './contracts/parser/document-types';
 export type * from './contracts/managed';
+export type * from './contracts/retrieval';
 export type * from './contracts/explorer/explorer-types';
 export * from './material-browser';

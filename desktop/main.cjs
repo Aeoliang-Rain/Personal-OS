@@ -2,7 +2,6 @@
 const { app, BrowserWindow, dialog, ipcMain, net, Notification, safeStorage, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const aiDefaults = require('./ai-defaults.json');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
 const { createPersonalToolsAuthority } = require('./personal-tools-bridge.cjs');
@@ -709,13 +708,24 @@ handleApplicationIpc('qishi:ai-chat', async (event, input) => {
     const config = await requestAiConfig(input);
     if (!config.endpoint) throw new Error('尚未配置 AI 接口');
     if (!Array.isArray(input?.messages) || input.messages.length > 30) throw new Error('消息格式无效');
+    // This bridge only forwards function declarations. It never dispatches model output to IPC.
+    const tools = input.tools;
+    if (tools !== undefined && (!Array.isArray(tools) || tools.length > 32 || input.responseFormat ||
+        tools.some(tool => tool?.type !== 'function' || typeof tool.function?.name !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,64}$/.test(tool.function.name) || tool.function.parameters?.type !== 'object') ||
+        JSON.stringify(tools).length > 65536)) throw new Error('工具定义无效');
     const base = config.endpoint.replace(/\/+$/, '');
     const target = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     timeout = setTimeout(() => controller.abort(), 180_000);
     const response = await net.fetch(target, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}) },
-      body: JSON.stringify({ model: config.model, messages: input.messages, max_tokens: 4096, ...(new URL(config.endpoint).hostname === 'api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}), ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' }, max_tokens: input.responseTokens === 4096 ? 4096 : 1024 } : {}) }),
+      body: JSON.stringify({
+        model: config.model, messages: input.messages, max_tokens: 4096,
+        ...(tools?.length ? { tools } : {}),
+        ...(new URL(config.endpoint).hostname === 'api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}),
+        ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' }, max_tokens: input.responseTokens === 4096 ? 4096 : 1024 } : {}),
+      }),
       signal: controller.signal,
     });
     const body = await response.text();
@@ -725,7 +735,9 @@ handleApplicationIpc('qishi:ai-chat', async (event, input) => {
       throw new Error(response.status === 401 ? '401：API Key 无效或已撤销，请在设置中更换有效密钥' : `AI 接口返回 ${response.status}${detail ? `：${detail}` : ''}`);
     }
     const data = JSON.parse(body);
-    if (typeof data.choices?.[0]?.message?.content !== 'string' || !data.choices[0].message.content.trim()) throw new Error('接口已响应，但未返回完整正文；当前安排未修改，可以重试');
+    const message = data.choices?.[0]?.message;
+    const hasCalls = tools?.length && Array.isArray(message?.tool_calls) && message.tool_calls.length;
+    if (!hasCalls && (typeof message?.content !== 'string' || !message.content.trim())) throw new Error('接口已响应，但未返回完整正文；当前安排未修改，可以重试');
     return data;
   } catch (error) {
     if (controller.signal.aborted || error?.name === 'AbortError') throw new Error('AI 生成超时（已等待 180 秒）。基础连接可能正常，但完整排程耗时较长或服务繁忙；请重试，或减少本次安排的事项。原日程未被修改。');
