@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { BookOpen, X } from 'lucide-react';
+import { useState, type KeyboardEvent } from 'react';
+import { BookOpen, Pencil, X } from 'lucide-react';
 import type { KnowledgeDesktopApi } from '../knowledge';
 import type { KnowledgeAnswerCitation } from './agent/knowledge-agent';
 import './knowledge-chat.css';
@@ -38,6 +38,51 @@ export function KnowledgeControls({ provider, busy, value, onChange }: ControlsP
       <button type="button" aria-label="退出资料问答" disabled={busy} onClick={() => onChange(null)}><X size={15} /></button>
     </div>
     <small>仅问答，不改日程。发送时，{provider} 会收到资料库概览，按需获取标题和原文片段。</small>
+  </div>;
+}
+
+type KnowledgeQuestionProps = {
+  text: string;
+  busy: boolean;
+  onResend: (text: string) => void;
+};
+
+function focusQuestionEditor(editor: HTMLTextAreaElement | null) {
+  editor?.focus();
+}
+
+export function KnowledgeQuestion({ text, busy, onResend }: KnowledgeQuestionProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === null) return <>
+    <p>{text}</p>
+    <button type="button" className="knowledge-edit" disabled={busy} onClick={() => setDraft(text)}>
+      <Pencil size={12} aria-hidden="true" />编辑
+    </button>
+  </>;
+
+  const question = draft.trim();
+  const tooLong = question.length > 6000;
+  const canSend = !busy && !!question && !tooLong;
+
+  function cancelOnEscape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDraft(null);
+  }
+
+  return <div className="knowledge-editor">
+    <textarea ref={focusQuestionEditor} aria-label="编辑提问" aria-invalid={tooLong} rows={3}
+      value={draft} onKeyDown={cancelOnEscape} onChange={event => setDraft(event.target.value)} />
+    {tooLong && <small role="alert">请将问题缩短到 6000 个字符以内。</small>}
+    <div className="knowledge-editor-actions">
+      <button type="button" onKeyDown={cancelOnEscape} onClick={() => setDraft(null)}>取消编辑</button>
+      <button type="button" onKeyDown={cancelOnEscape} disabled={!canSend} onClick={() => {
+        if (!canSend) return;
+        setDraft(null);
+        onResend(question);
+      }}>重新发送</button>
+    </div>
   </div>;
 }
 

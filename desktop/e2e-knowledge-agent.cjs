@@ -9,6 +9,8 @@ function provider() {
   const { net } = require('electron');
   global.requests = [];
   global.noticeRequest = Promise.withResolvers();
+  global.stopRequest = Promise.withResolvers();
+  global.generationStopped = Promise.withResolvers();
   net.fetch = async (url, options) => {
     if (url !== 'https://fixture.invalid/v1/chat/completions') throw Error('Unexpected model endpoint');
     const payload = JSON.parse(options.body);
@@ -32,6 +34,16 @@ function provider() {
           global.noticeRequest.resolve(payload);
         });
         return call('next', 'knowledge_catalog', { keyword: '作业' });
+      case 10:
+        global.stopRequest.resolve(payload);
+        return new Promise((_, reject) => {
+          options.signal.addEventListener('abort', () => {
+            global.generationStopped.resolve();
+            reject(options.signal.reason);
+          }, { once: true });
+        });
+      case 11: return respond({ content: JSON.stringify({ answer: '@catalog', citations: [] }) });
+      case 12: return respond({ content: JSON.stringify({ answer: '@count', citations: [] }) });
       default: throw Error('Unexpected extra request');
     }
   };
@@ -103,6 +115,12 @@ async function verify() {
       await page.getByLabel('AI 消息', { exact: true }).fill(text);
       await button('发送').click();
     }
+    const waitForProvider = key => application.evaluate(async (_electron, name) => {
+      const step = global[name];
+      const timeout = setTimeout(() => step.reject(Error('Missing provider event: ' + name)), 12000);
+      try { return await step.promise; }
+      finally { clearTimeout(timeout); }
+    }, key);
     await send('根据作业资料查找交付要求和交付时间');
     const source = page.locator('.answer-sources button').filter({ hasText: '[E3]' });
     await source.click();
@@ -145,23 +163,75 @@ async function verify() {
     // The first search result is already at the provider when the folder is disabled.
     await button('问资料').click();
     await send('课堂通知的交付时间是什么？');
-    await button('取消请求').waitFor();
-    const pending = await application.evaluate(async () => {
-      const timeout = setTimeout(() => global.noticeRequest.reject(Error('Missing notice search result')), 12000);
-      try { return await global.noticeRequest.promise; }
-      finally { clearTimeout(timeout); }
-    });
+    await button('停止生成').waitFor();
+    const pending = await waitForProvider('noticeRequest');
     assert.equal(pending.messages.at(-1).tool_call_id, 'notice');
     assert.match(pending.messages.at(-1).content, /交付时间为周三/);
     const paused = await page.evaluate(id => window.qishiDesktop.knowledge.setFolderEnabled(id, false), noticeFolderId);
     assert.equal(paused.enabled, false);
     await application.evaluate(() => global.resumeNotice());
-    await button('取消请求').waitFor({ state: 'hidden' });
+    await button('停止生成').waitFor({ state: 'hidden' });
     const afterPause = await application.evaluate(() => global.requests.slice(9));
     assert.doesNotMatch(JSON.stringify(afterPause), /交付时间为周三/, 'A disabled source was replayed in a later model request');
     assert.equal(afterPause.length, 0, 'A folder change should end the in-flight turn');
+
+    // A deliberate stop preserves the question so that "继续" has a referent.
+    const question = '合成问题 A：请列出资料库概览';
+    const userRow = text => page.locator('.chat-message.user').filter({ hasText: text });
+    await send(question);
+    const interrupted = await waitForProvider('stopRequest');
+    assert.equal(JSON.parse(interrupted.messages.at(-1).content).question, question);
+    await button('停止生成').click();
+    await waitForProvider('generationStopped');
+    await button('停止生成').waitFor({ state: 'hidden' });
+    await userRow(question).waitFor();
+    await send('继续');
+    const catalogReply = page.locator('.chat-message.assistant').filter({ hasText: '份可检索正文。' });
+    await catalogReply.waitFor();
+    const continued = await application.evaluate(() => global.requests[10].messages);
+    assert.equal(JSON.parse(continued.at(-1).content).question, '继续');
+    const context = continued.slice(1, -1);
+    assert.ok(context.some(message => message.role === 'user' && message.content.includes(question)));
+    assert.match(JSON.stringify(context), /已停止生成/);
+    await page.waitForFunction(async () => (await window.qishiDesktop.loadState()).chatHistory?.at(-1)?.text.includes('份可检索正文。'));
+    const savedHistory = () => page.evaluate(async () => (await window.qishiDesktop.loadState()).chatHistory);
+    const beforeEdit = await savedHistory();
+    assert.equal(beforeEdit.at(-2).text, '继续');
+
+    // Cancelling an edit neither dispatches a request nor changes the saved exchange.
+    const edit = userRow('继续').getByRole('button', { name: '编辑', exact: true });
+    const editor = page.getByLabel('编辑提问', { exact: true });
+    await edit.click();
+    assert.equal(await editor.inputValue(), '继续');
+    await editor.fill('这条草稿不应发送');
+    await button('取消编辑').click();
+    await editor.waitFor({ state: 'hidden' });
+    await userRow('继续').waitFor();
+    await catalogReply.waitFor();
+    assert.deepEqual(await savedHistory(), beforeEdit);
+    assert.equal(await application.evaluate(() => global.requests.length), 11);
+
+    // Editing replaces only that question and its answer, including in the provider context.
+    const replacement = '只统计剩余资料数量';
+    await edit.click();
+    await editor.fill(replacement);
+    await button('重新发送').click();
+    const countReply = '资料库中有一份资料。';
+    await page.getByText(countReply, { exact: true }).waitFor();
+    const afterEdit = await application.evaluate(() => global.requests.slice(11));
+    assert.equal(afterEdit.length, 1);
+    const resent = afterEdit[0].messages;
+    assert.equal(JSON.parse(resent.at(-1).content).question, replacement);
+    assert.deepEqual(resent.slice(1, -1), context, 'Only the original stopped exchange should precede the replacement');
+    assert.doesNotMatch(JSON.stringify(resent.slice(1)), /份可检索正文。|这条草稿不应发送/);
+    assert.equal(await userRow('继续').count(), 0);
+    assert.equal(await catalogReply.count(), 0);
+    await page.waitForFunction(async reply => (await window.qishiDesktop.loadState()).chatHistory?.at(-1)?.text === reply, countReply);
+    const saved = await savedHistory();
+    assert.deepEqual(saved.slice(0, -2), beforeEdit.slice(0, -2));
+    assert.deepEqual(saved.slice(-2).map(message => message.text), [replacement, countReply]);
     assert.deepEqual(errors, []);
-    console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat and mid-turn folder disablement');
+    console.log('PASS: single-library multi-folder native catalog/search/read, explicit JSON mode, citation reload and invalidation, bounded data, isolated ordinary chat, mid-turn folder disablement, stop/continue and edit/resend');
   } finally {
     await application?.close();
     fs.rmSync(root, { recursive: true, force: true });

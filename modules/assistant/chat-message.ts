@@ -4,8 +4,10 @@ export type ChatMessage = {
   role: 'assistant' | 'user';
   text: string;
   createdAt?: string;
-  // Only the final answer and local references survive. Never replay it into other scopes.
+  // Link the question and its final reply without persisting tool transcripts.
   knowledgeSession?: string;
+  knowledgeTurnId?: string;
+  knowledgeStopped?: boolean;
   knowledgeRevision?: string;
   citations?: KnowledgeAnswerCitation[];
 };

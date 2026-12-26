@@ -8,7 +8,7 @@ import { flushSync } from 'react-dom';
 import { FocusWheel } from './focus-wheel';
 import { registeredPlanningFacts } from '@/application/module-registry';
 import { sendAssistantTurn } from '@/modules/assistant';
-import { ChatLog, KnowledgeControls, AnswerSources, type KnowledgeSession } from '@/modules/assistant/renderer';
+import { ChatLog, KnowledgeControls, KnowledgeQuestion, AnswerSources, type KnowledgeSession } from '@/modules/assistant/renderer';
 import { createAgentModel } from '@/shared/ai-provider/agent-model';
 import { AiEmptyState } from '@/components/ai/AiEmptyState';
 import { ChatMessageTime } from '@/components/ai/ChatMessageTime';
@@ -1517,9 +1517,10 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
     finally { taskCaptureLock.current = false; setChatBusy(false); }
   };
 
-  const sendChat = (preset?: string) => {
+  const sendChat = (preset?: string, edit?: { turnId: string; text: string }) => {
     const desktop = window.qishiDesktop;
     const session = preset ? null : knowledgeSession;
+    if (edit && !session) return;
     const profile = profileGeneration.current;
     if (session && (!desktop?.knowledge?.knowledgeTool || !aiReady || !hydrated || backupImportLock.current)) {
       showNotice('请检查资料库和 AI 连接，或退出资料问答。');
@@ -1527,7 +1528,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
     }
     return sendAssistantTurn({
       knowledgeTurn: session && desktop?.knowledge ? {
-        session: session.id, knowledge: desktop.knowledge,
+        session: session.id, knowledge: desktop.knowledge, edit,
         isCurrent: () => profileGeneration.current === profile && !backupImportLock.current,
         model: createAgentModel(aiConfig, session.mode), onProgress: setKnowledgeProgress,
       } : undefined,
@@ -1770,6 +1771,19 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
   };
 
   const knowledgeApi = isDesktop && typeof window !== 'undefined' ? window.qishiDesktop?.knowledge : undefined;
+  const questionContent = (message: ChatMessage) => {
+    const turnId = message.knowledgeTurnId;
+    return <>
+      {turnId && knowledgeSession && message.knowledgeSession === knowledgeSession.id
+        ? <KnowledgeQuestion text={message.text} busy={chatBusy || proposalBusy}
+          onResend={text => void sendChat(undefined, { turnId, text })} />
+        : <p>{message.text}</p>}
+      {message.knowledgeStopped && <small className="knowledge-stopped">已停止生成</small>}
+    </>;
+  };
+  const generationControl = canCancelProvider && (knowledgeSession
+    ? <Button onClick={() => providerRequest.current?.abort('stop-generation')}>停止生成</Button>
+    : <Button onClick={() => providerRequest.current?.abort()}>取消请求</Button>);
   const knowledgeControls = knowledgeApi?.knowledgeTool && (aiReady
     ? <KnowledgeControls provider={importProvider} busy={chatBusy || proposalBusy}
         value={knowledgeSession} onChange={setKnowledgeSession} />
@@ -1948,10 +1962,10 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
                     {knowledgeSession && isInitialChat ? <div className="chat-message assistant">
                       <span aria-hidden="true"><CharacterAvatar /></span>
                       <div className="ai-response"><p>可以直接问我“这次作业要交什么，什么时候截止？”我会从资料库里查找依据。</p></div>
-                    </div> : chatMessages.map((message, index) => <div key={index} className={`chat-message ${message.role}`}>
+                    </div> : chatMessages.map((message, index) => <div key={message.knowledgeTurnId ? `${message.knowledgeTurnId}-${message.role}` : index} className={`chat-message ${message.role}`}>
                       <span aria-hidden="true">{message.role === 'assistant' ? <CharacterAvatar /> : <CircleUserRound />}</span>
                       {message.role === 'assistant' ? <div className="ai-response"><span className="ai-response-label">汐刻</span><ChatMessageTime createdAt={message.createdAt} /><p>{message.knowledgeSession ? message.text : cleanAssistantText(message.text)}</p>
-                        {message.citations?.length && knowledgeApi ? <AnswerSources api={knowledgeApi} sources={message.citations} /> : null}</div> : <div className="chat-message-content"><ChatMessageTime createdAt={message.createdAt} /><p>{message.text}</p></div>}
+                        {message.citations?.length && knowledgeApi ? <AnswerSources api={knowledgeApi} sources={message.citations} /> : null}</div> : <div className="chat-message-content"><ChatMessageTime createdAt={message.createdAt} />{questionContent(message)}</div>}
                     </div>)}
                     {chatBusy && <output>{knowledgeSession ? knowledgeProgress || '正在查阅资料…' : '正在思考…'}</output>}{taskCaptureCard}{proposalCards}
                   </ChatLog>}
@@ -1962,7 +1976,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
                     } catch { showNotice('模块摘要读取失败'); }
                   }}>{context.title}</Button>)}
                   {knowledgeControls}
-                  <div className="chat-compose">{canCancelProvider && <Button onClick={() => providerRequest.current?.abort()}>取消请求</Button>}<Textarea aria-label="AI 消息" value={chatInput} onFocus={characterReaction.inputStarted} onBlur={characterReaction.inputEnded} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder={knowledgeSession ? "向资料库提问，退出后可继续排程…" : "和汐刻聊聊，或安排后续任务…"} /><Button disabled={chatBusy || proposalBusy || !chatInput.trim()} onClick={() => void sendChat()}><Send />发送</Button></div>
+                  <div className="chat-compose">{generationControl}<Textarea aria-label="AI 消息" value={chatInput} onFocus={characterReaction.inputStarted} onBlur={characterReaction.inputEnded} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder={knowledgeSession ? "向资料库提问，退出后可继续排程…" : "和汐刻聊聊，或安排后续任务…"} /><Button disabled={chatBusy || proposalBusy || !chatInput.trim()} onClick={() => void sendChat()}><Send />发送</Button></div>
                 </div>
               </div>
             </section>}
@@ -2100,9 +2114,9 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
 
         {shownModal === 'ai' && <DialogContent className="qishi-dialog ai-dialog">
           <DialogHeader><div className="ai-title-row"><div className="detail-icon ai"><Sparkles /></div><div><DialogTitle>汐刻 AI</DialogTitle><DialogDescription>{aiReady ? `已接入 ${aiConfig.model}` : aiNeedsKey ? 'DeepSeek 已预设 · 填写 API Key 后启用' : '本地模式 · 可手动创建安排和假期标注'}</DialogDescription></div><button type="button" onClick={() => setModal('config')}><Settings />设置</button></div></DialogHeader>
-          <ChatLog count={chatMessages.length} busy={chatBusy} lastRole={chatMessages.at(-1)?.role}>{chatMessages.map((message, index) => <div key={index} className={`chat-message ${message.role}`}><span>{message.role === 'assistant' ? <Sparkles /> : <CircleUserRound />}</span><div className="chat-message-content"><ChatMessageTime createdAt={message.createdAt} /><p>{message.role === 'assistant' && !message.knowledgeSession ? cleanAssistantText(message.text) : message.text}</p>{message.citations?.length && knowledgeApi ? <AnswerSources api={knowledgeApi} sources={message.citations} /> : null}</div></div>)}{chatBusy && <div className="chat-message assistant"><span><Sparkles /></span>{knowledgeSession ? <output>{knowledgeProgress}</output> : <p className="typing"><i /><i /><i /></p>}</div>}{taskCaptureCard}{proposalCards}</ChatLog>
+          <ChatLog count={chatMessages.length} busy={chatBusy} lastRole={chatMessages.at(-1)?.role}>{chatMessages.map((message, index) => <div key={message.knowledgeTurnId ? `${message.knowledgeTurnId}-${message.role}` : index} className={`chat-message ${message.role}`}><span>{message.role === 'assistant' ? <Sparkles /> : <CircleUserRound />}</span><div className="chat-message-content"><ChatMessageTime createdAt={message.createdAt} />{message.role === 'user' ? questionContent(message) : <p>{message.knowledgeSession ? message.text : cleanAssistantText(message.text)}</p>}{message.citations?.length && knowledgeApi ? <AnswerSources api={knowledgeApi} sources={message.citations} /> : null}</div></div>)}{chatBusy && <div className="chat-message assistant"><span><Sparkles /></span>{knowledgeSession ? <output>{knowledgeProgress}</output> : <p className="typing"><i /><i /><i /></p>}</div>}{taskCaptureCard}{proposalCards}</ChatLog>
           <div>{knowledgeControls}{!knowledgeSession && <div className="chat-presets"><button onClick={() => void sendChat('帮我找本周的空闲时间')}>找空闲</button><button onClick={() => void sendChat('请把待复习内容做成草案，但先不要写入日程')}>复习草案</button><button onClick={() => void sendChat('分析一下本周的课程负荷')}>负荷分析</button></div>}</div>
-          <div className="chat-compose">{canCancelProvider && <Button onClick={() => providerRequest.current?.abort()}>取消请求</Button>}<Textarea autoFocus value={chatInput} onChange={(e) => setChatInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void sendChat(); } }} placeholder={knowledgeSession ? "向资料库提问…" : "例如：帮我找两小时连续空闲…"} /><Button aria-label="发送" onClick={() => void sendChat()} disabled={!chatInput.trim() || chatBusy}><Send /></Button></div>
+          <div className="chat-compose">{generationControl}<Textarea autoFocus value={chatInput} onChange={(e) => setChatInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void sendChat(); } }} placeholder={knowledgeSession ? "向资料库提问…" : "例如：帮我找两小时连续空闲…"} /><Button aria-label="发送" onClick={() => void sendChat()} disabled={!chatInput.trim() || chatBusy}><Send /></Button></div>
           <p className="ai-guardrail"><Check /> 建议不会自动修改日程，需要你确认</p>
         </DialogContent>}
 

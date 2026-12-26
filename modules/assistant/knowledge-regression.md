@@ -1,6 +1,6 @@
 # 资料问答回归记录
 
-[PR #8 的评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516199706)涉及目录停用、无依据的回答和取消后的消息回放。以下用例只使用临时档案、合成文件和本地模拟模型，无需配置真实密钥。
+[PR #8 的评审](https://github.com/Alexstraza-0126/Personal-OS/pull/8#pullrequestreview-6516199706)涉及目录停用、无依据的回答和中断后的消息回放。以下用例只使用临时档案、合成文件和本地模拟模型，无需配置真实密钥。
 
 ## 复现方法
 
@@ -12,13 +12,16 @@ pnpm desktop:renderer
 node desktop/e2e-knowledge-agent.cjs
 ```
 
-要对比旧实现，可以从修复分支根目录建立独立工作区。只复制测试，保留该提交的所有业务代码。在新工作区安装相同依赖后重复上面的命令。
+对比两个旧版本时，请在单独的工作区运行。以下命令从当前分支根目录执行，只替换测试文件，保留对应版本的业务代码。在新工作区按仓库指南安装依赖。
 
 ```sh
 git worktree add --detach ../pr8-before 61aab24edbbd3e6e4447eb460ee142daf289d72f
-cp desktop/verify-knowledge-tools.cjs desktop/verify-agent-model.cjs desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs desktop/e2e-knowledge-agent.cjs ../pr8-before/desktop/
-cd ../pr8-before
+git -C ../pr8-before restore --worktree --source=37b77eb -- desktop/verify-knowledge-tools.cjs desktop/verify-agent-model.cjs desktop/verify-knowledge-agent.cjs desktop/verify-knowledge-history.cjs desktop/e2e-knowledge-agent.cjs
+git worktree add --detach ../pr8-before-edit 37b77eb4abcd06895d2005d1227d6497a0ff9e7c
+cp desktop/verify-knowledge-history.cjs ../pr8-before-edit/desktop/
 ```
+
+在 `../pr8-before` 重复上面三条验证命令，复现最初的评审问题。在 `../pr8-before-edit` 运行 `node --test desktop/verify-knowledge-history.cjs`，单独复现停止与编辑行为。旧版按钮名称为「取消请求」，复用新版桌面测试时只需在测试中将按钮定位从「停止生成」换回「取消请求」。
 
 ### 1. 取得原文后停用目录
 
@@ -37,25 +40,31 @@ cd ../pr8-before
 
 此检查保证正文回答关联本轮实际摘录，并核验引用能否定位。它不能判断模型对原文的每个推断是否正确。
 
-### 3. 取消 A，正常完成 B，再发送 C
+### 3. 区分主动停止、编辑重发与异常取消
 
-1. 在同一个资料会话发出 A，模拟模型收到请求时触发取消。
-2. 正常询问 B“这里有多少资料？”，收到“资料库中有一份资料。”。
-3. 发送 C“哪些资料已解析？”，检查传给模型的历史部分。旧版包含 A、B、B 的回答。修复后仅包含 B 和 B 的回答，取消不会把 A 填回输入框。
-4. 补测等待期间输入新草稿，分别模拟超时和连接错误。已完成消息和新草稿应保留。缺失回复、被其他消息打断或跨会话的记录均不能拼接成一组历史。
+1. 在同一会话发出 A。桌面用例第 10 次请求抵达模拟模型后暂停响应。点击「停止生成」，确认模型请求的 `AbortSignal` 已中止，页面上仍有 A。
+2. 发送“继续”。检查第 11 次请求的历史部分，包含 A 和“已停止生成。”。旧版 `37b77eb` 会删除 A，无法接续。新实现仅保留用户文本和状态，不复用中断的工具数据。
+3. 模型根据本地目录展示概览。点击“继续”旁的「编辑」，输入新草稿后「取消编辑」，确认模型请求数和本地聊天记录均未改变。
+4. 再次编辑“继续”，改成“只统计剩余资料数量”，点击「重新发送」。第 12 次请求包含 A、停止标记和新问题，不包含“继续”或对应的概览回复。读取桌面存储，确认只有目标问答被替换。
+5. 使用历史测试补测编辑已停止的提问、两轮完全相同的提问、原回复带有引用、输入框有新草稿，以及跨会话或过期的编辑请求。编辑通过本地轮次编号定位，不能靠文本匹配。
+6. 普通请求取消、连接错误、超时和切换档案不会标注为用户主动停止。对未完成的 A 触发普通取消，再完成 B、发送 C。最初版本会在 C 的历史中重新带出 A，修复后仅保留 B 和 B 的回答。未配对、被其他消息打断或跨会话的记录不能拼成一轮。
 
 ## 验证结果
 
 本地环境为 Linux x86-64、Node 24.24.0、pnpm 11.25.0 和 Electron 43.3.0。桌面端使用 Xvfb。验证未使用真实模型或用户档案。
 
-| 验证项 | 旧实现 61aab24 | 本次复测 |
+| 验证项 | 对照版本 | 本次复测 |
 | --- | --- | --- |
-| 四个针对性测试文件 | 22 项通过，15 项失败 | 37 项全部通过 |
-| 桌面端中途停用目录 | 第 10 次请求仍包含停用原文 | 只发出前 9 次请求 |
-| `pnpm module:assistant:test` | 47 项通过 | 59 项通过 |
+| 四个针对性测试文件 | 61aab24 使用首轮回归，22 项通过，15 项失败 | 43 项全部通过 |
+| 停止和编辑的历史测试 | 37b77eb 通过 3 项，新增 6 项全部失败 | 9 项全部通过 |
+| 桌面端中途停用目录 | 第 10 次请求仍包含停用原文 | 停用后本轮没有新请求 |
+| 桌面端停止与编辑 | 37b77eb 停止后无法再找到提问 A | 第 10 至 12 次请求和保存的历史均符合预期 |
+| `pnpm module:assistant:test` | 37b77eb 通过 59 项 | 65 项通过 |
 | `pnpm module:knowledge:test` | 182 项通过 | 184 项通过 |
 | `pnpm test` | 77 个脚本通过 | 78 个脚本通过 |
 
-首次对照只加入了 13 个新用例，全部在旧实现失败。追加目录展示用例和最后一轮的版本断言后，在同一旧提交上重跑，最终有 15 项失败。修复后原有断言和新增检查全部保留。首次对改动文件执行严格 Oxlint 时，目录统计的类型和模拟模型的写法产生 5 条报错。补充类型校验并调整测试夹具后复测通过。
+首轮评审对照只加入了 13 个新用例，全部在旧实现失败。追加目录展示用例和最后一轮的版本断言后，在同一旧提交上重跑，最终有 15 项失败。修复后原有断言和新增检查全部保留。首次对改动文件执行严格 Oxlint 时，目录统计的类型和模拟模型的写法产生 5 条报错。补充类型校验并调整测试夹具后复测通过。
+
+停止与编辑用例首次联调发现，模拟模型对编辑后的问题返回了无引用的自由文本，触发了原有证据检查。改为按目录协议返回 `@count` 后通过。桌面测试首次复现时因测试入口目录和 Electron 回调参数定位失败，校正后在旧版复现了停止后提问消失的问题。改动文件严格 Oxlint 检查中，`app/page.tsx` 的 19 条原有诊断与本次修改前一致，无新增诊断。
 
 `pnpm typecheck`、`pnpm module:check`、`pnpm desktop:renderer` 和 `git diff --cached --check` 通过。构建仍提示部分原有模块同时被静态和动态导入。这里记录的是本地验证结果，Windows 验证以 GitHub Actions 为准。

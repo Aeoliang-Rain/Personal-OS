@@ -30,7 +30,11 @@ type ChatMessageSetter = Setter<ChatMessage[]>;
 type ScheduleSnapshot = { courses: (Course & {fallbackEnd: string})[]; events: {id:string;title:string;date:string;startTime:string;endTime:string;endDate?:string;completed?:boolean;fixed?:boolean}[] };
 
 export type TurnPorts = {
-  knowledgeTurn?: Omit<KnowledgeAgentOptions, 'question' | 'history' | 'signal'> & { session: string; isCurrent: () => boolean };
+  knowledgeTurn?: Omit<KnowledgeAgentOptions, 'question' | 'history' | 'signal' | 'onRevision'> & {
+    session: string;
+    isCurrent: () => boolean;
+    edit?: { turnId: string; text: string };
+  };
   chatInput: string;
   chatBusy: boolean;
   proposalBusy: boolean;
@@ -89,16 +93,21 @@ export type TurnPorts = {
   desktop?: Pick<NonNullable<Window['qishiDesktop']>, 'getPlanningMemoryContext' | 'rejectPlanProposal'>;
 };
 
-function completedKnowledgeHistory(messages: ChatMessage[], session: string) {
-  const history: Pick<ChatMessage, 'role' | 'text' | 'knowledgeRevision'>[] = [];
+function knowledgeHistory(messages: ChatMessage[], session: string) {
+  const history: KnowledgeAgentOptions['history'][number][] = [];
   // Check adjacency before filtering sessions so unrelated turns cannot form a pair.
-  for (let i = 1; i < messages.length; i++) {
-    const question = messages[i - 1], answer = messages[i];
-    if (question.role !== 'user' || answer.role !== 'assistant'
-      || question.knowledgeSession !== session || answer.knowledgeSession !== session) continue;
+  for (let i = 0; i < messages.length; i++) {
+    const question = messages[i], answer = messages[i + 1];
+    if (question.role !== 'user' || question.knowledgeSession !== session) continue;
+    if (question.knowledgeStopped) {
+      history.push({ role: 'user', text: question.text, knowledgeStopped: true, knowledgeRevision: question.knowledgeRevision });
+      continue;
+    }
+    if (answer?.role !== 'assistant' || answer.knowledgeSession !== session
+      || question.knowledgeTurnId !== answer.knowledgeTurnId) continue;
     history.push(
-      { role: question.role, text: question.text },
-      { role: answer.role, text: answer.text, knowledgeRevision: answer.knowledgeRevision },
+      { role: 'user', text: question.text },
+      { role: 'assistant', text: answer.text, knowledgeRevision: answer.knowledgeRevision },
     );
   }
   return history;
@@ -120,18 +129,36 @@ export async function sendAssistantTurn({
   getAgentContext, requestJson, desktop, readDetail, refreshAgenda,
 }: TurnPorts, preset?: string) {
 
-    const text = (preset ?? chatInput).trim();
+    const edit = knowledgeTurn?.edit;
+    const text = (edit?.text ?? preset ?? chatInput).trim();
     if (!text || chatBusy || proposalBusy) return;
+    let previous = chatMessages;
+    if (knowledgeTurn && edit) {
+      const matches = (message: ChatMessage) => message.knowledgeSession === knowledgeTurn.session
+        && message.knowledgeTurnId === edit.turnId;
+      if (!edit.turnId || !chatMessages.some(message => message.role === 'user' && matches(message))
+          || !knowledgeTurn.isCurrent() || text.length > 6000) {
+        showNotice('无法重新发送，请检查原提问和当前资料会话。');
+        return;
+      }
+      // Build both the visible chat and the very first request from the same revised history.
+      const boundary = planningContextStart.current;
+      previous = chatMessages.filter((message, index) => {
+        if (!matches(message)) return true;
+        if (index < boundary) planningContextStart.current--;
+        return false;
+      });
+    }
     const requestedAt = new Date();
     const requestDate = shanghaiClock(requestedAt).date;
     const question = timestampChatMessage({
-      role: 'user', text, ...(knowledgeTurn && { knowledgeSession: knowledgeTurn.session }),
+      role: 'user', text, ...(knowledgeTurn && { knowledgeSession: knowledgeTurn.session, knowledgeTurnId: crypto.randomUUID() }),
     }, requestedAt);
-    const messages = [...chatMessages, question];
+    const messages = [...previous, question];
     setChatMessages(messages);
     // Preserve absolute history indices for the planner even when scoped turns are interleaved.
     const nextMessages = messages.slice(planningContextStart.current).filter(message => !message.knowledgeSession);
-    setChatInput('');
+    if (!edit) setChatInput('');
     setChatBusy(true);
     const feedback = characterReaction.startRequest(text);
     let characterPlanning = false;
@@ -148,21 +175,30 @@ export async function sendAssistantTurn({
     try {
 
       if (knowledgeTurn) {
-        const { session, isCurrent, ...ports } = knowledgeTurn;
+        const { session, isCurrent, knowledge, model, onProgress } = knowledgeTurn;
+        let knowledgeRevision: string | undefined;
         const controller = new AbortController();
         providerRequest.current = controller;
         setCanCancelProvider(true);
         const timeout = setTimeout(() => controller.abort('timeout'), 90_000);
         try {
           const result = await runKnowledgeAgent({
-            ...ports, question: text, signal: controller.signal,
-            history: completedKnowledgeHistory(chatMessages, session),
+            knowledge, model, onProgress, question: text, signal: controller.signal,
+            onRevision: revision => { knowledgeRevision = revision; },
+            history: knowledgeHistory(previous, session),
           });
           controller.signal.throwIfAborted();
           if (!isCurrent()) throw Error('资料档案已切换，请重新提问');
-          appendChatMessage(setChatMessages, { role: 'assistant', knowledgeSession: session, ...result });
+          appendChatMessage(setChatMessages, { role: 'assistant', knowledgeSession: session, knowledgeTurnId: question.knowledgeTurnId, ...result });
           feedback.answer();
         } catch (error) {
+          if (controller.signal.reason === 'stop-generation' && isCurrent()) {
+            setChatMessages(current => current.map(message => message === question
+              ? { ...message, knowledgeStopped: true, knowledgeRevision } : message));
+            feedback.failed();
+            showNotice('已停止生成');
+            return;
+          }
           setChatMessages(current => current.filter(message => message !== question));
           feedback.failed();
           const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : '请稍后重试';
