@@ -4,6 +4,7 @@ export type ChatMessage = {
   role: 'assistant' | 'user';
   text: string;
   createdAt?: string;
+  butler?: boolean;
   // Link the question and its final reply without persisting tool transcripts.
   knowledgeSession?: string;
   knowledgeTurnId?: string;
