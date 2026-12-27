@@ -185,7 +185,11 @@ export class KnowledgeManager {
       group.sources.set(file.source.key, source);
       groups.set(name, group);
     }
-    const current = directoryKey || (folder ? this.database.explorer.directories(folder.id).find(node => node.parentKey === '')?.key : '') || '';
+    const current = folder
+      ? (directoryKey && this.database.explorer.get(folder.id, directoryKey)?.kind === 'directory'
+          ? directoryKey
+          : (this.database.explorer.directories(folder.id).find(node => node.parentKey === '')?.key ?? ''))
+      : '';
     let filtered = all.filter(node => node.key !== current && (!folder || query || category || course || sourceKey || pendingOnly ? node.kind === 'file' : node.parentKey === current)
       && (!query || `${node.name}\n${node.path}`.toLowerCase().includes(query.trim().toLowerCase()))
       && (!category || node.category === category || category === 'lecture_slide' && node.category === 'course_material' || (category === 'assignment' || category === 'assignments') && node.assignmentCount > 0 || category === 'solution' && node.assignmentLocations.some(section => section.sectionType === 'solution' || section.sectionType === 'mixed'))
