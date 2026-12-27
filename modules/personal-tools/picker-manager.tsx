@@ -5,6 +5,7 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Input } from '@/components/ui/input';
 import type { ToolsCommand, ToolsModel, ToolsSnapshot } from './contracts';
 import type { usePickerSession } from './picker-session';
+import { previewOptions } from './bulk-options';
 import { pickRandomItem } from './service';
 
 type Props = {
@@ -20,6 +21,8 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   const active = lists.find(item => item.id === session.activeId);
   const [title, setTitle] = useState('');
   const [option, setOption] = useState('');
+  const [bulk, setBulk] = useState<{ id: string; text: string } | null>(null);
+  const preview = active && bulk?.id === active.id ? previewOptions(active.options, bulk.text) : null;
   const [pendingTitle, setPendingTitle] = useState<PendingTitle | null>(null);
   const [rolling, setRolling] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -30,9 +33,9 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
 
   useEffect(() => () => window.clearInterval(timer.current), []);
   useEffect(() => {
-    onDirty?.(Boolean(title || option || pendingTitle || busy));
+    onDirty?.(Boolean(title || option || pendingTitle || busy || bulk?.text));
     return () => onDirty?.(false);
-  }, [busy, onDirty, option, pendingTitle, title]);
+  }, [bulk, busy, onDirty, option, pendingTitle, title]);
 
   async function commit(command: ToolsCommand, after?: (value: ToolsSnapshot) => void, basis?: ToolsSnapshot) {
     if (locked.current || !model.ready) return;
@@ -96,7 +99,7 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
       {error && <p role="alert">{error}</p>}
       {error && pendingTitle && <Button variant="outline" disabled={busy} onClick={() => rename(pendingTitle, true)}>重试保存项目名称</Button>}
       <div className="picker-list-tabs">
-        {lists.map(list => <button key={list.id} className={active?.id === list.id ? 'active' : ''} disabled={disabled}
+        {lists.map(list => <button key={list.id} className={active?.id === list.id ? 'active' : ''} disabled={disabled || !!bulk}
           onClick={() => session.select(list.id)}>{list.title}</button>)}
       </div>
       {active ? <>
@@ -129,7 +132,26 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
           }} placeholder="添加一个候选项" />
           <Button variant="outline" disabled={disabled} onClick={addOption}><Plus />添加</Button>
         </div>
+        {!bulk && <Button variant="outline" disabled={disabled} onClick={() => setBulk({ id: active.id, text: '' })}>
+          批量添加
+        </Button>}
       </> : <div className="mini-empty picker-empty"><Dices /><p>还没有随机项目</p><small>在下方输入名称，创建第一个项目。</small></div>}
+      {bulk && <fieldset disabled={busy}>
+        <label>候选名单（每行一项，合并后 2–50 项）
+          <textarea rows={5} value={bulk.text} onChange={event => setBulk({ ...bulk, text: event.target.value })} />
+        </label>
+        {preview && active ? <>
+          <p>将向「{active.title}」净新增 {preview.additions.length} 项，合计 {preview.options.length} 项</p>
+          <ol style={{ maxHeight: 150, overflow: 'auto', overflowWrap: 'anywhere' }}>
+            {preview.rows.map(row => <li key={row.line}>{row.line} · {row.status} · {row.name}</li>)}
+          </ol>
+          <Button disabled={disabled || !preview.additions.length || preview.options.length < 2} onClick={() =>
+            void commit({ type: 'setDrawOptions', id: bulk.id, options: preview.options }, () => setBulk(null), model.snapshot ?? undefined)}>
+            确认添加有效项
+          </Button>
+        </> : <p role="alert">目标项目已变化，请保留原文后重新选择项目。</p>}
+        <Button variant="ghost" onClick={() => setBulk(null)}>取消批量添加</Button>
+      </fieldset>}
       <div className="picker-new-list">
         <Input value={title} maxLength={500} onChange={event => setTitle(event.target.value)} placeholder="新项目，例如：周末去哪玩" />
         <Button variant="outline" disabled={disabled} onClick={() => {
