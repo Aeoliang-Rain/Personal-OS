@@ -7,6 +7,7 @@ import { Switch } from '@/components/ui/switch';
 import type { ImportantDate, MilestoneDraft, ToolsCommand, ToolsModel } from './contracts';
 import { errorCode } from './client';
 import { calendarDays, countdownLabel, occurrence } from './important-dates';
+import { formatMilestoneInsightChips, milestoneInsight } from './milestone-insights';
 
 const blank: MilestoneDraft = { title: '', date: '', note: '', annual: false };
 
@@ -92,10 +93,19 @@ export function MilestoneManager({ model, today, initialId, intro, onClose, onNo
       <div className="milestone-list">
         {milestones.length ? milestones.map(item => {
           const date = occurrence(item, today);
+          const chips = formatMilestoneInsightChips(milestoneInsight(item, today));
           return (
             <div key={item.id}>
               <span><b>{date ? countdownLabel(calendarDays(date, today)) : '日期无效'}</b><small>{date}</small></span>
-              <p><strong>{item.title}</strong><small>{item.note || (item.annual ? '每年重复' : '一次性日期')}</small></p>
+              <p>
+                <strong>{item.title}</strong>
+                <small>{item.note || (item.annual ? '每年重复' : '一次性日期')}</small>
+                {chips.length > 0 && (
+                  <span className="milestone-insights">
+                    {chips.map(chip => <span key={chip} className="milestone-insight-chip">{chip}</span>)}
+                  </span>
+                )}
+              </p>
               <button type="button" aria-label={`编辑${item.title}`} disabled={busy} onClick={() => select(item)}><Pencil /></button>
               <button type="button" aria-label={`删除${item.title}`} disabled={busy || !model.ready}
                 onClick={() => void commit({ type: 'deleteMilestone', id: item.id }, '')}><Trash2 /></button>

@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Dices, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Copy, Dices, LoaderCircle, Plus, Shuffle, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -7,6 +7,7 @@ import { errorCode } from './client';
 import type { ToolsCommand, ToolsModel, ToolsSnapshot } from './contracts';
 import type { usePickerSession } from './picker-session';
 import { confirmPickerReset } from './confirm-reset';
+import { drawMultiple, formatShuffleResult, shuffleOptions, splitIntoGroups, type ShuffleMode } from './picker-shuffle';
 import { isPickerControlsDisabled, reconcilePendingTitle, resolveEditingTitle, type PendingTitle } from './picker-title-draft';
 import { pickRandomItem } from './service';
 
@@ -16,6 +17,10 @@ type Props = {
   onNotice?: (message: string) => void;
   onDirty?: (dirty: boolean) => void;
 };
+type EphemeralExtrasResult =
+  | { pickerId: string; mode: 'order' | 'multi'; items: string[]; text: string }
+  | { pickerId: string; mode: 'groups'; groups: string[][]; text: string };
+type CopyState = { pickerId: string; text: string; status: 'copied' | 'fallback' };
 
 export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   const lists = model.values.picker;
@@ -26,6 +31,14 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   const [rolling, setRolling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [extrasOpen, setExtrasOpen] = useState(false);
+  const [extrasMode, setExtrasMode] = useState<ShuffleMode>('order');
+  const [drawCount, setDrawCount] = useState(2);
+  const [groupCount, setGroupCount] = useState(2);
+  const [extrasResult, setExtrasResult] = useState<EphemeralExtrasResult | null>(null);
+  const [copyState, setCopyState] = useState<CopyState | null>(null);
+  const drawCountId = useId();
+  const groupCountId = useId();
   const attempted = useRef<PendingTitle | null>(null);
   const locked = useRef(false);
   const timer = useRef<number | undefined>(undefined);
@@ -112,6 +125,58 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
 
   const editingTitle = resolveEditingTitle(activePendingTitle, active);
   const disabled = isPickerControlsDisabled(busy, model.ready, activePendingTitle, lists);
+  const optionCount = active?.options.length ?? 0;
+  const effectiveDrawCount = optionCount > 0 ? Math.min(Math.max(drawCount, 1), optionCount) : 1;
+  const effectiveGroupCount = optionCount >= 2 ? Math.min(Math.max(groupCount, 2), optionCount) : 2;
+  const visibleExtras = extrasResult && active && extrasResult.pickerId === active.id ? extrasResult : null;
+  const activeCopyStatus = visibleExtras && copyState && copyState.pickerId === visibleExtras.pickerId && copyState.text === visibleExtras.text
+    ? copyState.status
+    : null;
+  const canRunExtras = Boolean(active) && (extrasMode === 'multi' ? optionCount >= 1 : optionCount >= 2);
+
+  function runExtras() {
+    if (!active || !canRunExtras) return;
+    setCopyState(null);
+    if (extrasMode === 'order') {
+      const items = shuffleOptions(active.options);
+      setExtrasResult({
+        pickerId: active.id,
+        mode: 'order',
+        items,
+        text: formatShuffleResult('order', active.title, items),
+      });
+      return;
+    }
+    if (extrasMode === 'multi') {
+      const items = drawMultiple(active.options, effectiveDrawCount);
+      setExtrasResult({
+        pickerId: active.id,
+        mode: 'multi',
+        items,
+        text: formatShuffleResult('multi', active.title, items),
+      });
+      return;
+    }
+    const groups = splitIntoGroups(active.options, effectiveGroupCount);
+    setExtrasResult({
+      pickerId: active.id,
+      mode: 'groups',
+      groups,
+      text: formatShuffleResult('groups', active.title, groups),
+    });
+  }
+
+  async function copyExtrasResult() {
+    if (!visibleExtras) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(visibleExtras.text);
+      setCopyState({ pickerId: visibleExtras.pickerId, text: visibleExtras.text, status: 'copied' });
+      onNotice?.('抽取结果已复制');
+    } catch {
+      setCopyState({ pickerId: visibleExtras.pickerId, text: visibleExtras.text, status: 'fallback' });
+    }
+  }
   const addOption = () => {
     if (active && option.trim() && !active.options.includes(option.trim())) {
       void commit({ type: 'addOption', id: active.id, option }, () => setOption(''));
@@ -170,6 +235,116 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
           }} placeholder="添加一个候选项" />
           <Button variant="outline" disabled={disabled} onClick={addOption}><Plus />添加</Button>
         </div>
+        <section className="picker-extras" aria-label="顺序抽签与分组">
+          <button
+            type="button"
+            className="picker-extras-toggle"
+            aria-expanded={extrasOpen}
+            onClick={() => setExtrasOpen(open => !open)}
+          >
+            <span><Shuffle />顺序抽签 / 多选抽取 / 随机分组</span>
+            {extrasOpen ? <ChevronUp /> : <ChevronDown />}
+          </button>
+          {extrasOpen && (
+            <div className="picker-extras-body">
+              <fieldset className="picker-extras-modes" aria-label="高级抽取模式">
+                <button type="button" className={extrasMode === 'order' ? 'active' : ''} onClick={() => setExtrasMode('order')}>顺序抽签</button>
+                <button type="button" className={extrasMode === 'multi' ? 'active' : ''} onClick={() => setExtrasMode('multi')}>多选抽取</button>
+                <button type="button" className={extrasMode === 'groups' ? 'active' : ''} onClick={() => setExtrasMode('groups')}>随机分组</button>
+              </fieldset>
+              <div className="picker-extras-controls">
+                {extrasMode === 'multi' && (
+                  <label htmlFor={drawCountId} className="picker-extras-count">
+                    <span>抽取数量</span>
+                    <Input
+                      id={drawCountId}
+                      type="number"
+                      aria-label="抽取数量"
+                      min={1}
+                      max={Math.max(1, optionCount)}
+                      value={effectiveDrawCount}
+                      disabled={optionCount < 1}
+                      onChange={event => {
+                        const next = Number.parseInt(event.target.value, 10);
+                        if (!Number.isNaN(next)) setDrawCount(next);
+                      }}
+                    />
+                  </label>
+                )}
+                {extrasMode === 'groups' && (
+                  <label htmlFor={groupCountId} className="picker-extras-count">
+                    <span>分组数量</span>
+                    <Input
+                      id={groupCountId}
+                      type="number"
+                      aria-label="分组数量"
+                      min={2}
+                      max={Math.max(2, optionCount)}
+                      value={effectiveGroupCount}
+                      disabled={optionCount < 2}
+                      onChange={event => {
+                        const next = Number.parseInt(event.target.value, 10);
+                        if (!Number.isNaN(next)) setGroupCount(next);
+                      }}
+                    />
+                  </label>
+                )}
+                {extrasMode === 'order' && (
+                  <small className="picker-extras-hint">
+                    {optionCount >= 2 ? `将当前 ${optionCount} 个候选项随机排定顺序（不改写原列表）` : '至少需要 2 个候选项'}
+                  </small>
+                )}
+                <Button type="button" variant="outline" size="sm" disabled={!canRunExtras} onClick={runExtras}>
+                  <Shuffle />
+                  {extrasMode === 'order' ? '生成顺序' : extrasMode === 'multi' ? `抽取 ${effectiveDrawCount} 项` : `分成 ${effectiveGroupCount} 组`}
+                </Button>
+              </div>
+              {extrasMode !== 'order' && !canRunExtras && (
+                <small className="picker-extras-hint">
+                  {extrasMode === 'groups' ? '至少需要 2 个候选项才能分组' : '请先添加至少 1 个候选项'}
+                </small>
+              )}
+              {visibleExtras && (
+                <div className="picker-extras-output">
+                  {visibleExtras.mode === 'groups' ? (
+                    <ul className="picker-extras-groups">
+                      {visibleExtras.groups.map((group, index) => (
+                        <li key={`group-${index}`}>
+                          <strong>第 {index + 1} 组</strong>
+                          <span>{group.join('、')}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <ol className="picker-extras-order">
+                      {visibleExtras.items.map((item, index) => (
+                        <li key={`${item}:${index}`}>{item}</li>
+                      ))}
+                    </ol>
+                  )}
+                  <div className="picker-extras-actions">
+                    <Button type="button" variant="outline" size="sm" onClick={() => void copyExtrasResult()}>
+                      <Copy />复制结果
+                    </Button>
+                    {activeCopyStatus === 'copied' && <small className="picker-extras-status">已复制到剪贴板</small>}
+                  </div>
+                  {activeCopyStatus === 'fallback' && (
+                    <div className="picker-extras-fallback">
+                      <small>剪贴板不可用，可直接全选复制下方结果：</small>
+                      <textarea
+                        readOnly
+                        aria-label="可手动复制的抽取结果"
+                        value={visibleExtras.text}
+                        rows={Math.min(6, Math.max(2, visibleExtras.text.split('\n').length))}
+                        onFocus={event => event.currentTarget.select()}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </> : <div className="mini-empty picker-empty"><Dices /><p>还没有随机项目</p><small>在下方输入名称，创建第一个项目。</small></div>}
       <div className="picker-new-list">
         <Input value={title} maxLength={500} onChange={event => setTitle(event.target.value)} placeholder="新项目，例如：周末去哪玩" />

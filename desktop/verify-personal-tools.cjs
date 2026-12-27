@@ -108,6 +108,7 @@ function createPickerManagerHarness() {
   let refCursor = 0;
   let effectCursor = 0;
   let eventCursor = 0;
+  let idCursor = 0;
   let dirtyRender = false;
   let rendering = false;
 
@@ -149,6 +150,7 @@ function createPickerManagerHarness() {
       }
       return eventRefs[index].wrapper;
     },
+    useId() { return `:picker-${idCursor++}:`; },
     useCallback(fn) { return fn; },
   };
 
@@ -217,6 +219,7 @@ function createPickerManagerHarness() {
       refCursor = 0;
       effectCursor = 0;
       eventCursor = 0;
+      idCursor = 0;
       dirtyRender = false;
       rendering = true;
       try {
@@ -338,7 +341,7 @@ async function verifyPickerTitleLock(core) {
     assert.equal(findButton(tree, '添加').props.disabled, false, 'add option button must be unblocked');
     assert.equal(findButton(tree, '新建项目').props.disabled, false, 'create picker button must be unblocked');
     assert.equal(findButton(tree, '恢复示例').props.disabled, false, 'reset pickers button must be unblocked');
-    assert.equal(findButton(tree, '抽取').props.disabled, false, 'draw button must be unblocked');
+    assert.equal(findButton(tree, '抽取“晚饭吃乜”').props.disabled, false, 'draw button must be unblocked');
     assert.equal(dirty, false, 'onDirty must clear when stale pendingTitle is dropped');
 
     // Restoring `lunch` via reset must NOT resurrect the discarded stale pendingTitle.

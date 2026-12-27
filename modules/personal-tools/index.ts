@@ -5,3 +5,7 @@ export { normalizePicker } from './service';
 export { createLocalToolsPort } from './local-port';
 export { makeToolRequest, requireToolResult, useToolsModel } from './client';
 export { usePickerSession } from './picker-session';
+export { drawMultiple, formatShuffleResult, shuffleOptions, splitIntoGroups } from './picker-shuffle';
+export type { RandomSource, ShuffleMode } from './picker-shuffle';
+export { formatMilestoneInsightChips, milestoneInsight } from './milestone-insights';
+export type { HundredDayMilestone, MilestoneInsight, MilestoneInsightInput } from './milestone-insights';
