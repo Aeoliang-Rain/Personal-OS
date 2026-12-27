@@ -146,10 +146,14 @@ export class CharacterLifeController {
         if (this.activity !== 'idle' || this.interacting || this.moment !== null) { accepted = false; break; }
         this.checkIdle(now);
         break;
-      case 'user_activity_resumed':
+      case 'user_activity_resumed': {
+        const wasSleeping = this.sleeping;
+        const hadIdle = this.idleSince !== null && this.idleSince !== now;
         this.sleeping = false;
         this.idleSince = null;
+        accepted = wasSleeping || hadIdle;
         break;
+      }
       case 'user_interaction_started':
         this.experience.cancelStartup();
         this.interacting = true;
@@ -164,7 +168,7 @@ export class CharacterLifeController {
       }
     }
     this.updateIdleClock(now);
-    return accepted || changed || this.durationChanged(now) ? this.publish(now) : this.snapshot;
+    return accepted || changed || this.stateChanged(now) ? this.publish(now) : this.snapshot;
   }
 
   /** The owner schedules nextUpdateAt. Late callbacks re-evaluate the current deadline. */
@@ -245,9 +249,13 @@ export class CharacterLifeController {
     return end === null ? null : Math.max(0, end - now);
   }
 
-  private durationChanged(now: number): boolean {
+  private stateChanged(now: number): boolean {
     return this.snapshot.experience !== this.experience.getSnapshot()
-      || this.snapshot.remainingDuration !== this.remainingDuration(now) || this.snapshot.nextUpdateAt !== this.nextUpdateAt(now);
+      || this.snapshot.nextUpdateAt !== this.nextUpdateAt(now);
+  }
+
+  private durationChanged(now: number): boolean {
+    return this.stateChanged(now) || this.snapshot.remainingDuration !== this.remainingDuration(now);
   }
 
   private endAi(now: number): void {
