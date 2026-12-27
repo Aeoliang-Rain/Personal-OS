@@ -60,7 +60,9 @@ flowchart TB
 
 每个目录的 README 包含可在 GitHub 阅读的 Mermaid 图、关键符号、失败分支与回归入口。`.mmd` 是独立的 Mermaid 源码，`.puml` 是 PlantUML 源码。图中类型和接口可来自 TypeScript 类型、闭包或存储结构，实现在对应说明中标出。时序图会省略纯转发层，存储图中的虚线表示应用层引用。
 
-在仓库根目录运行 `node docs/models/check.mjs` 可检查模块、入口、文档链接、独立图引用和 IPC 清单。检查器只读取源码和文档。它不验证图意或代替渲染。使用本地 Mermaid 11 与 PlantUML 可分别预览图源，例如将输出写到忽略的 work 目录。
+在仓库根目录运行 `node docs/models/check.mjs` 可检查模块、入口、文档链接、独立图引用和 IPC 清单。Windows CI 在每次 PR 和推送到 main 时运行 `pnpm test`，通过 `desktop/verify-models.cjs` 自动执行同一项检查。变更模块入口时同步更新宿主或模块说明，变更 `desktop/preload.cjs` 中的请求和订阅时同步更新 `runtime/ipc.md`，否则检查会失败。
+
+检查器只读取源码和文档。它不验证图意或代替渲染。使用本地 Mermaid 11 与 PlantUML 可分别预览图源，例如将输出写到忽略的 work 目录。
 
 ```sh
 mkdir -p work

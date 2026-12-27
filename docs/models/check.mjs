@@ -57,8 +57,14 @@ for (const [i, method] of ['invoke', 'on'].entries()) {
     .filter(([, kind]) => kind === method).map(([, , channel]) => channel);
   const rows = [...(sections[i + 1] ?? '').matchAll(/^\| (qishi[^ ]*) \| ([^|]+) \|/gm)];
   const listed = rows.flatMap(([, prefix, names]) => names.split(',').map(name => prefix + ':' + name.trim()));
-  check(calls.length > 0 && calls.sort().join('\n') === listed.sort().join('\n'),
-    `Review ${method} channel names and counts in runtime/ipc.md (${listed.length} listed, ${calls.length} in preload)`);
+  if (!calls.length || calls.sort().join('\n') !== listed.sort().join('\n')) {
+    errors.push(`Review ${method} channel names and counts in runtime/ipc.md (${listed.length} listed, ${calls.length} in preload)`);
+    for (const channel of new Set([...calls, ...listed])) {
+      const actual = calls.filter(name => name === channel).length;
+      const documented = listed.filter(name => name === channel).length;
+      if (actual !== documented) errors.push(`  ${channel}: ${documented} listed, ${actual} in preload`);
+    }
+  }
   totals.push(`${calls.length} ${method}`);
 }
 if (errors.length) throw Error(errors.join('\n'));
