@@ -4,6 +4,28 @@ export { prepareEvent, updateEventDraftStartDate } from './events';
 export { mergeQuickEvent } from './merge-quick-event';
 export { parseQuickEvent } from './quick-parse';
 export { checkConflicts, queryAvailability, findFreeSlots } from './availability';
+export {
+  analyzeWeekWorkload,
+  isRestCalendarEvent,
+  DEFAULT_DAY_END,
+  DEFAULT_DAY_START,
+  DEFAULT_DEEP_WORK_MINUTES,
+  MAX_DEEP_WORK_MINUTES,
+  MIN_DEEP_WORK_MINUTES,
+  OVERLOAD_CONTINUOUS_MINUTES,
+  OVERLOAD_DAILY_MINUTES,
+  CONTINUOUS_BREAK_THRESHOLD_MINUTES,
+  type ContinuousStretch,
+  type DailyWorkloadSummary,
+  type DeepWorkSlot,
+  type OverloadReason,
+  type WeekWorkloadAnnotation,
+  type WeekWorkloadEvent,
+  type WeekWorkloadInput,
+  type WeekWorkloadOptions,
+  type WeekWorkloadReport,
+  type WorkloadConflict,
+} from './week-analytics';
 export * from './format';
 export { courseReviewDraft, replaceCourseReview } from './review-draft';
 export * from './schedule-safety';

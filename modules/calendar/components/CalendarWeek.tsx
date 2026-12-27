@@ -5,6 +5,7 @@ import { dayNames, customTime, timeMinutes } from '../format';
 import { slotTimes } from '../schedule-safety';
 import { holidayForDate } from '../china-holidays';
 import type { CalendarEvent, CalendarSnapshot, Course } from '../contracts';
+import { WeekWorkloadSummary } from './WeekWorkloadSummary';
 
 export type CalendarWeekProps = {
   weekNumber: number;
@@ -22,6 +23,16 @@ export type CalendarWeekProps = {
 export function CalendarWeek({ weekNumber, weekDates, livePosition, visibleCourses, visibleCustom, annotations,
   onDay, onCreate, openCourse, openCustom }: CalendarWeekProps) {
   return (<div className="calendar-scroll">
+                <WeekWorkloadSummary
+                  weekNumber={weekNumber}
+                  weekDates={weekDates}
+                  livePosition={livePosition}
+                  visibleCourses={visibleCourses}
+                  visibleCustom={visibleCustom}
+                  annotations={annotations}
+                  onDay={onDay}
+                  onCreate={onCreate}
+                />
                 <div className="week-grid">
                   <div className="corner-label">GMT+8</div>
                   {weekDates.map((day, index) => (
