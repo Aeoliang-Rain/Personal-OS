@@ -8,7 +8,9 @@ import {
   LoaderCircle,
   Plus,
   Sparkles,
+  Timer,
   Trash2,
+  Trophy,
   Utensils,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -47,6 +49,15 @@ import { clearWorkoutDraft, readWorkoutDraft, writeWorkoutDraft } from './workou
 import { WorkoutRecordEditor } from './workout-record-editor';
 import { WorkoutHistory } from './workout-history';
 import { isActualWorkout } from './workout-records';
+import {
+  E1RM_DISCLAIMER,
+  compareWithPersonalBest,
+  exercisePersonalBests,
+  exerciseVolume,
+  sessionVolume,
+} from './workout-metrics';
+import { clampRestSeconds } from './rest-timer';
+import { RestTimerBar, monotonicNow } from './rest-timer-bar';
 
 type Summary = ReturnType<typeof dailyHealth>;
 export function DailyHealthCard({
@@ -157,6 +168,30 @@ export function HealthPanel({
     difficulty: '',
   });
   const [exerciseName, setExerciseName] = useState('');
+  const [restSession, setRestSession] = useState<{
+    workoutId: string;
+    exerciseName: string;
+    seconds: number;
+    startedAtMs: number;
+    seq: number;
+  } | null>(null);
+  const switchTab = (
+    nextTab: 'overview' | 'training' | 'history' | 'preferences',
+  ) => {
+    if (nextTab !== 'training') setRestSession(null);
+    setTab(nextTab);
+  };
+  const startRest = (name: string, seconds: number) => {
+    if (!draft) return;
+    const startedAtMs = monotonicNow();
+    setRestSession((prev) => ({
+      workoutId: draft.id,
+      exerciseName: name,
+      seconds: clampRestSeconds(seconds),
+      startedAtMs,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  };
   async function saveHealth(next: HealthData, message?: string) {
     try { await onHealth(next); if (message) setMessage(message); }
     catch (error) { setMessage(error instanceof Error ? error.message : '健康记录保存失败，请重试'); }
@@ -196,6 +231,7 @@ export function HealthPanel({
     setDraft(value);
   };
   const open = (workout: WorkoutSession) => {
+    setRestSession(null);
     if (isActualWorkout(workout)) { setRecordEditor({ initial: workout }); setTab('history'); return; }
     generation.current++;
     setBusy(false);
@@ -366,6 +402,7 @@ export function HealthPanel({
       });
       if (isActualWorkout(value)) {
         await onRecordSave(value);
+        setRestSession(null);
         savedDraft.current = ''; clearWorkoutDraft(); setDraft(null); setTab('history');
         setMessage('实际锻炼已保存，可在历史中查看和编辑');
       } else if (await onSave(value, false)) {
@@ -388,36 +425,44 @@ export function HealthPanel({
       draft?.scheduleEventId,
     ),
   ).flat();
+  const sessionMetrics = draft ? sessionVolume(draft.exerciseEntries) : null;
+  const personalBests = draft
+    ? exercisePersonalBests(input.workouts, draft.id)
+    : {};
+  const activeRest =
+    tab === 'training' && draft && restSession?.workoutId === draft.id
+      ? restSession
+      : null;
 
   return (
     <div className="health-page" ref={panel}>
       <nav className="health-tabs" aria-label="健康页面">
         <Button
           variant={tab === 'overview' ? 'default' : 'ghost'}
-          onClick={() => setTab('overview')}
+          onClick={() => switchTab('overview')}
         >
           今日健康
         </Button>
         <Button
           variant={tab === 'training' ? 'default' : 'ghost'}
-          onClick={() => setTab('training')}
+          onClick={() => switchTab('training')}
         >
           训练执行
         </Button>
         <Button
           variant={tab === 'history' ? 'default' : 'ghost'}
-          onClick={() => setTab('history')}
+          onClick={() => switchTab('history')}
         >
           历史与进步
         </Button>
         <Button
           variant={tab === 'preferences' ? 'default' : 'ghost'}
-          onClick={() => setTab('preferences')}
+          onClick={() => switchTab('preferences')}
         >
           恢复与偏好
         </Button>
       </nav>
-      <div className="health-heading"><span>训练计划与实际记录分别保存</span><Button onClick={() => { setRecordEditor({}); setTab('history'); }}><Plus />记录锻炼</Button></div>
+      <div className="health-heading"><span>训练计划与实际记录分别保存</span><Button onClick={() => { setRestSession(null); setRecordEditor({}); setTab('history'); }}><Plus />记录锻炼</Button></div>
       {recordEditor && <WorkoutRecordEditor key={recordEditor.initial?.id || 'new'} initial={recordEditor.initial} workouts={input.workouts} onSave={onRecordSave} onCancel={() => setRecordEditor(null)} />}
       {message && (
         <output className="health-message">
@@ -511,7 +556,7 @@ export function HealthPanel({
               恢复：{recoveryLabel[summary.recovery.status]} ·{' '}
               {summary.recovery.reasons.join('；')}
             </p>
-            <Button variant="outline" onClick={() => setTab('preferences')}>
+            <Button variant="outline" onClick={() => switchTab('preferences')}>
               记录睡眠与恢复
             </Button>
           </section>
@@ -534,7 +579,7 @@ export function HealthPanel({
           <div className="health-heading">
             <h2>训练执行</h2>
             <div className="health-actions">
-              {draft && <Button variant="ghost" onClick={() => { clearWorkoutDraft(); setDraft(null); savedDraft.current = ''; setMessage('已放弃当前表单中的未保存修改'); }}>放弃当前草稿</Button>}
+              {draft && <Button variant="ghost" onClick={() => { setRestSession(null); clearWorkoutDraft(); setDraft(null); savedDraft.current = ''; setMessage('已放弃当前表单中的未保存修改'); }}>放弃当前草稿</Button>}
               <Button variant="outline" onClick={() => create()} disabled={busy}>
                 <Plus />
                 手动新建
@@ -680,7 +725,36 @@ export function HealthPanel({
                   {draft.exerciseEntries?.find((entry) => !entry.done)?.name ||
                     '全部动作已标记'}
                 </p>
+                {sessionMetrics && (
+                  <div
+                    className="workout-metrics-strip"
+                    aria-label="本次训练实时统计"
+                  >
+                    <span className="fitness-metric-chip">
+                      已录 {sessionMetrics.setCount} 组 ·{' '}
+                      {sessionMetrics.totalReps} 次
+                    </span>
+                    <span className="fitness-metric-chip">
+                      总容量 {sessionMetrics.tonnageKg} kg
+                    </span>
+                    <span className="fitness-metric-chip">
+                      平均 RPE{' '}
+                      {sessionMetrics.avgRpe !== null
+                        ? sessionMetrics.avgRpe
+                        : '未填写'}
+                    </span>
+                  </div>
+                )}
               </section>
+              {activeRest && (
+                <RestTimerBar
+                  key={`${activeRest.workoutId}-${activeRest.seq}`}
+                  exerciseName={activeRest.exerciseName}
+                  initialSeconds={activeRest.seconds}
+                  startedAtMs={activeRest.startedAtMs}
+                  onDismiss={() => setRestSession(null)}
+                />
+              )}
               <section className="health-section">
                 <label>
                   用一句话记训练
@@ -753,40 +827,119 @@ export function HealthPanel({
                   </div>
                 )}
               </section>
-              {draft.exerciseEntries?.map((entry, index) => (
-                <section
-                  className="health-section exercise-card"
-                  key={entry.id}
-                >
-                  <div className="health-heading">
-                    <h3>
-                      {index + 1}. {entry.name}
-                    </h3>
-                    <Button
-                      variant={entry.done ? 'default' : 'outline'}
-                      onClick={() =>
-                        updateExercise(index, { done: !entry.done })
+              {draft.exerciseEntries?.map((entry, index) => {
+                const entryKey = exerciseKey(entry.name);
+                const pb =
+                  entryKey && Object.hasOwn(personalBests, entryKey)
+                    ? personalBests[entryKey]
+                    : undefined;
+                const entryMetrics = exerciseVolume(entry.sets);
+                const pr = compareWithPersonalBest(entry, pb);
+                const showE1rmNote =
+                  pr.currentBestE1rm !== null || pb?.bestE1rm != null;
+                return (
+                  <section
+                    className="health-section exercise-card"
+                    key={entry.id}
+                  >
+                    <div className="health-heading">
+                      <h3>
+                        {index + 1}. {entry.name}
+                      </h3>
+                      <div className="health-actions">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() =>
+                            startRest(entry.name, entry.restSeconds)
+                          }
+                        >
+                          <Timer />
+                          组间休息 {clampRestSeconds(entry.restSeconds)}s
+                        </Button>
+                        <Button
+                          variant={entry.done ? 'default' : 'outline'}
+                          onClick={() =>
+                            updateExercise(index, { done: !entry.done })
+                          }
+                        >
+                          <Check />
+                          {entry.done ? '已完成' : '标记动作完成'}
+                        </Button>
+                      </div>
+                    </div>
+                    <p>
+                      {entry.targetSets} 组 × {entry.minReps}–{entry.maxReps} 次
+                      · {entry.targetWeight || '徒手 / 自选'}
+                      {entry.targetWeight ? 'kg' : ''} · RPE {entry.targetRPE} ·
+                      组间休息 {entry.restSeconds} 秒
+                    </p>
+                    <div className="exercise-metrics-box">
+                      {entryMetrics.setCount > 0 && (
+                        <p>
+                          本次：{entryMetrics.setCount} 组 ·{' '}
+                          {entryMetrics.totalReps} 次
+                          {entryMetrics.tonnageKg > 0
+                            ? ` · 容量 ${entryMetrics.tonnageKg} kg`
+                            : ' · 徒手'}
+                          {entryMetrics.avgRpe !== null
+                            ? ` · 平均 RPE ${entryMetrics.avgRpe}`
+                            : ''}
+                          {pr.currentBestE1rm !== null
+                            ? ` · 估算 1RM ${pr.currentBestE1rm} kg`
+                            : ''}
+                        </p>
+                      )}
+                      <p>
+                        {pb &&
+                        (pb.maxWeight > 0 ||
+                          pb.maxSetVolume > 0 ||
+                          pb.bestE1rm !== null)
+                          ? `历史最佳（${pb.achievedDate}）：最大重量 ${pb.maxWeight} kg · 单组容量 ${pb.maxSetVolume} kg${pb.bestE1rm !== null ? ` · 估算 1RM ${pb.bestE1rm} kg` : ''}`
+                          : pb
+                            ? `历史参考（${pb.achievedDate}）：仅徒手记录`
+                            : '历史最佳：暂无实际记录参考'}
+                      </p>
+                      {pr.hasAnyNewPr && (
+                        <div
+                          className="exercise-pr-badges"
+                          aria-label="本次新纪录提示"
+                        >
+                          {pr.isNewMaxWeight && (
+                            <span className="fitness-pr-badge">
+                              <Trophy size={13} aria-hidden="true" />
+                              新最大重量 PR
+                            </span>
+                          )}
+                          {pr.isNewBestE1rm && (
+                            <span className="fitness-pr-badge">
+                              <Trophy size={13} aria-hidden="true" />
+                              新估算 1RM PR
+                            </span>
+                          )}
+                          {pr.isNewMaxSetVolume && (
+                            <span className="fitness-pr-badge">
+                              <Trophy size={13} aria-hidden="true" />
+                              新单组容量 PR
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {showE1rmNote && (
+                        <small className="e1rm-note">
+                          估算 1RM（Epley）：{E1RM_DISCLAIMER}
+                        </small>
+                      )}
+                    </div>
+                    <p className="progression-note">
+                      下次建议：
+                      {
+                        progression(
+                          entry,
+                          input.workouts.filter((item) => item.id !== draft.id),
+                        ).reason
                       }
-                    >
-                      <Check />
-                      {entry.done ? '已完成' : '标记动作完成'}
-                    </Button>
-                  </div>
-                  <p>
-                    {entry.targetSets} 组 × {entry.minReps}–{entry.maxReps} 次 ·{' '}
-                    {entry.targetWeight || '徒手 / 自选'}
-                    {entry.targetWeight ? 'kg' : ''} · RPE {entry.targetRPE} ·
-                    组间休息 {entry.restSeconds} 秒
-                  </p>
-                  <p className="progression-note">
-                    下次建议：
-                    {
-                      progression(
-                        entry,
-                        input.workouts.filter((item) => item.id !== draft.id),
-                      ).reason
-                    }
-                  </p>
+                    </p>
                   <details>
                     <summary>调整动作目标</summary>
                     <div className="health-form-grid">
@@ -892,7 +1045,8 @@ export function HealthPanel({
                     记录一组（预填目标，可修改）
                   </Button>
                 </section>
-              ))}
+                );
+              })}
               <section className="health-section">
                 <div className="health-inline">
                   <Input
