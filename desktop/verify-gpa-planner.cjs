@@ -551,7 +551,7 @@ void test('isolated storage handles SSR, SecurityError, QuotaExceededError, corr
 });
 
 void test('StandaloneModule manifest and application/module-registry contract pass validateRegistry cleanly', async () => {
-  const { gpaPlanner } = load('modules/gpa-planner/manifest.tsx');
+  const { gpaPlanner } = load('modules/gpa-planner/manifest.ts');
   assert.equal(gpaPlanner.id, 'gpa-planner');
   assert.equal(gpaPlanner.standalone, true);
   assert.equal(gpaPlanner.contractVersion, 1);

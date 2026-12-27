@@ -1,0 +1,97 @@
+@startuml
+title 学分绩点规划 · 领域模型与独立存储
+hide empty methods
+skinparam classAttributeIconSize 0
+
+interface StorageLike {
+  getItem(key) : string | null
+  setItem(key, value) : void
+  removeItem(key) : void
+}
+
+interface GpaStore {
+  key : string
+  getState() : GpaStoreState
+  getServerState() : GpaStoreState
+  reload() : GpaStoreState
+  subscribe(listener) : () => void
+  readRawCorrupted() : string | null
+  setScale(scale) : GpaWriteResult
+  setTarget(target) : GpaWriteResult
+  addCourse(input) : GpaWriteResult
+  updateCourse(id, input) : GpaWriteResult
+  deleteCourse(id) : GpaWriteResult
+  toggleCourseStatus(id) : GpaWriteResult
+  importSnapshot(raw) : GpaWriteResult
+  importJson(jsonText) : GpaWriteResult
+  exportJson() : string
+  resetAll(scale) : GpaWriteResult
+}
+
+class GpaStoreState <<type>> {
+  status : ready | memory-only | corrupted | write-error
+  persistent : boolean
+  notice : string | null
+}
+
+class GpaWriteResult <<type>> {
+  ok : boolean
+  error : string | undefined
+}
+
+class GpaPlannerSnapshot <<type>> {
+  version : 1
+  scale : GpaScaleId
+  updatedAt : string
+}
+
+class GpaCourse <<type>> {
+  id : string
+  name : string
+  term : string
+  credits : number
+  score : number
+  status : completed | planned
+  grading : graded | pass_fail
+}
+
+class GpaTargetDraft <<type>> {
+  targetGpa : number
+  remainingCredits : number
+}
+
+class GpaScaleSpec <<type>> {
+  id : standard_4 | pku_4 | scale_43 | scale_5
+  maxGpa : number
+  defaultTargetGpa : number
+  presets : GpaScalePreset[]
+}
+
+class GpaSummary <<type>> {
+  confirmedGpa : number | null
+  projectedGpa : number | null
+  gradedCredits : number
+  earnedCredits : number
+  plannedCredits : number
+  weightedAvgScore : number | null
+}
+
+class TargetSimulationResult <<type>> {
+  status : achieved | feasible | impossible | invalid
+  requiredGpa : number | null
+  minPossibleGpa : number | null
+  maxPossibleGpa : number | null
+  alreadyAboveTarget : boolean
+}
+
+GpaStore ..> StorageLike : 独立键读写
+GpaStore ..> GpaStoreState : getState / 订阅
+GpaStore ..> GpaWriteResult : 写入返回
+GpaWriteResult "1" *-- "1" GpaStoreState : state
+GpaStoreState "1" *-- "1" GpaPlannerSnapshot : snapshot
+GpaPlannerSnapshot "1" *-- "0..500" GpaCourse : courses
+GpaPlannerSnapshot "1" *-- "1" GpaTargetDraft : target
+GpaPlannerSnapshot ..> GpaScaleSpec : scale
+GpaPlannerSnapshot ..> GpaSummary : summarizeGpa
+GpaSummary ..> TargetSimulationResult : simulateTargetGpa
+@enduml

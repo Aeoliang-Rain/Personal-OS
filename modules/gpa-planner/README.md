@@ -25,11 +25,12 @@
   - `subscribe()` 仅在有订阅者时监听跨标签页 `storage` 事件，最后一个订阅者卸载时自动移除监听。
 - `GpaPlannerPage.tsx`：主页面（算法切换、课程增删改、显式删除/重置二次确认、What-if 一键切换、保研/奖学金目标线反推、JSON 导出与校验预览后确认导入）。
 - `GpaDashboardCard.tsx`：基于 `useSyncExternalStore` 的响应式 Dashboard 卡片，组件卸载自动清理订阅。
-- `manifest.tsx`：`StandaloneModule` 声明，包含页面、导航、Dashboard 卡片及 `context`（`引用学分绩点摘要` 返回聚合文本填入可编辑 AI 对话草稿）。
+- `manifest.ts`：`StandaloneModule` 声明，包含页面、导航、Dashboard 卡片及 `context`（`引用学分绩点摘要` 返回聚合文本填入可编辑 AI 对话草稿）。
 - `index.ts`：模块公开导出入口。
 - `styles.css`：仅引用主题语义变量（`--color-*`），兼容全部主题与窄屏布局。
 
 ## 存储隔离与回退方案
 
 - 存储完全隔离在浏览器 `localStorage` 的独立键 `qishi-standalone-gpa-v1` 中，不接触主 SQLite 档案、托管资料库或既有 `localStorage` 键。
-- 回退方法：从 `application/module-registry.ts` 的 `standaloneModules` 数组移除 `gpaPlanner`（并删除导入行），即可零影响下线模块，无需任何数据库迁移或数据清理；如需完全清除源代码，再删除 `modules/gpa-planner/` 与 `desktop/verify-gpa-planner.cjs`。
+- 架构模型与状态流转详见 [docs/models/gpa-planner/README.md](../../docs/models/gpa-planner/README.md)。
+- 回退方法：从 `application/module-registry.ts` 的 `standaloneModules` 数组移除 `gpaPlanner`（并删除导入行），即可零影响下线模块，无需任何数据库迁移或数据清理；如需完全清除源代码，再删除 `modules/gpa-planner/`、`docs/models/gpa-planner/`、`docs/models/README.md` 中对应索引行与 `desktop/verify-gpa-planner.cjs`。
