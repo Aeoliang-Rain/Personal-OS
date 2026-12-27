@@ -16,8 +16,10 @@ import { fitness } from '../modules/fitness/manifest';
 
 import { nutrition } from '../modules/nutrition/manifest';
 
+import { gpaPlanner } from '../modules/gpa-planner/manifest';
+
 // Add self-contained modules here once for navigation, dashboard, preview and local AI context.
-export const standaloneModules: readonly StandaloneModule[] = [];
+export const standaloneModules: readonly StandaloneModule[] = [gpaPlanner];
 
 export const rendererModules = { personalTools, character, calendar, tasks, knowledge, fitness, nutrition, assistant, preferences, suggestions, focusReview } as const;
 
