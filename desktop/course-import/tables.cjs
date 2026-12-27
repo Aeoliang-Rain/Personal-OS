@@ -43,24 +43,28 @@ function candidate(fields, source, raw, confidence = 0.9) {
 function parseTable(table, customHeaders = {}) {
   const rows = table.rows.map(row => row.map(value => String(value ?? '').trim())), result = [], base = table.source;
   const merged = table.merges ?? [];
+  const cellValue = (r, c) => {
+    const range = merged.find(merge => merge.s.r <= r && r <= merge.e.r && merge.s.c <= c && c <= merge.e.c);
+    return range ? rows[range.s.r]?.[range.s.c] ?? '' : rows[r]?.[c] ?? '';
+  };
   let headerIndex = -1, mapping = {};
   for (let index = 0; index < Math.min(rows.length, 50); index++) {
     const current = {};
     for (const [field, values] of Object.entries(aliases)) {
-      const names = [customHeaders[field], ...values].filter(Boolean).map(headerKey);
-      const column = rows[index].findIndex(cell => names.includes(headerKey(cell)));
+      const custom = headerKey(customHeaders?.[field]);
+      let column = custom ? rows[index].findIndex(cell => headerKey(cell) === custom) : -1;
+      if (column < 0) {
+        const names = values.map(headerKey);
+        column = rows[index].findIndex(cell => names.includes(headerKey(cell)));
+      }
       if (column >= 0) current[field] = column;
     }
     if (current.name !== undefined && Object.keys(current).length >= 2) { headerIndex = index; mapping = current; break; }
   }
   if (headerIndex >= 0) {
-    const value = (r, c) => {
-      const range = merged.find(merge => merge.s.r <= r && r <= merge.e.r && merge.s.c <= c && c <= merge.e.c);
-      return range ? rows[range.s.r]?.[range.s.c] ?? '' : rows[r]?.[c] ?? '';
-    };
     for (let r = headerIndex + 1; r < rows.length; r++) {
       if (!rows[r].some(Boolean)) continue;
-      const fields = Object.fromEntries(Object.entries(mapping).map(([field, column]) => [field, value(r, column)]));
+      const fields = Object.fromEntries(Object.entries(mapping).map(([field, column]) => [field, cellValue(r, column)]));
       const periods = parsePeriodRange(fields.periods ?? '');
       if (periods) [fields.startPeriod, fields.endPeriod] = periods;
       const days = String(fields.day ?? '').split(/[、,，/]/).map(part => parseDay(part.trim()));
@@ -73,7 +77,15 @@ function parseTable(table, customHeaders = {}) {
   const dayHeader = rows.findIndex(row => row.filter(cell => /星期|周[一二三四五六日天]|mon|tue|wed|thu|fri|sat|sun/i.test(cell) && parseDay(cell)).length >= 2);
   if (dayHeader >= 0) {
     const days = rows[dayHeader].map(cell => parseDay(cell));
-    const periodRows = rows.map((row, r) => r > dayHeader ? row.slice(0, Math.max(1, days.findIndex(Boolean))).map(parsePeriodRange).find(Boolean) : null);
+    const periodColumns = Math.max(1, days.findIndex(Boolean));
+    const periodRows = rows.map((_, r) => {
+      if (r <= dayHeader) return null;
+      for (let c = 0; c < periodColumns; c++) {
+        const periods = parsePeriodRange(cellValue(r, c));
+        if (periods) return periods;
+      }
+      return null;
+    });
     const consumed = new Set();
     for (let r = dayHeader + 1; r < rows.length; r++) {
       for (let c = 0; c < days.length; c++) {
@@ -84,7 +96,7 @@ function parseTable(table, customHeaders = {}) {
         // A horizontal merged course explicitly spans the corresponding weekday columns.
         for (let x = c; x <= (merge?.e.c ?? c); x++) {
           if (!days[x]) continue;
-          const chunks = rows[r][c].split(/\n\s*\n|\n[-=]{3,}\n/).filter(Boolean);
+          const chunks = rows[r][c].split(/\r?\n\s*\r?\n|\r?\n[-=]{3,}\r?\n/).map(chunk => chunk.trim()).filter(Boolean);
           for (const chunk of chunks) result.push(candidate({ ...cellFields(chunk), day: days[x], startPeriod: first?.[0] ?? '', endPeriod: last?.[1] ?? '' },
             { ...base, row: r + 1 }, chunk, table.confidence ?? 0.75));
         }

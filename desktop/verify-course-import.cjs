@@ -3,11 +3,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
+const XLSX = require('xlsx');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
 const { parseWeekList, parseDay, DEFAULT_PERIOD_MAP, buildImportPreview } = require('./course-import/domain.mjs');
 const { courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
 const { parseTable } = require('./course-import/tables.cjs');
-const { csvRows, decodeCsv } = require('./course-import/parsers.cjs');
+const { csvRows, decodeCsv, parserAdapters } = require('./course-import/parsers.cjs');
 const { registerCourseImport } = require('./course-import/bridge.cjs');
 
 function loadTs(file) {
@@ -45,6 +46,75 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   assert.deepEqual(csvRows('Course;Day;Period\r\n"Course;\nTwo";1;1-2'), [['Course', 'Day', 'Period'], ['Course;\nTwo', '1', '1-2']]);
   assert.equal(decodeCsv(Buffer.from('\ufeff课程,周次', 'utf16le')), '课程,周次');
   pass('merged field cells, multiple meetings and classroom changes; quoted multiline CSV and UTF-16 BOM');
+
+  const offsetBook = XLSX.utils.book_new();
+  const offsetSheet = {
+    '!ref': 'B2:E4',
+    '!merges': [{ s: { r: 2, c: 1 }, e: { r: 3, c: 1 } }, { s: { r: 2, c: 4 }, e: { r: 3, c: 4 } }],
+    B2: { t: 's', v: '课程' }, C2: { t: 's', v: '星期' }, D2: { t: 's', v: '节次' }, E2: { t: 's', v: '周次' },
+    B3: { t: 's', v: '合成数学' }, C3: { t: 's', v: '1' }, D3: { t: 's', v: '1-2' }, E3: { t: 's', v: '1-8' },
+    C4: { t: 's', v: '3' }, D4: { t: 's', v: '3-4' },
+  };
+  XLSX.utils.book_append_sheet(offsetBook, offsetSheet, 'Offset');
+  const offsetBuffer = XLSX.write(offsetBook, { type: 'buffer', bookType: 'xlsx' });
+  const excelAdapter = parserAdapters.find(item => item.id === 'excel');
+  const [offsetTable] = await excelAdapter.parse(offsetBuffer, { file: 'offset.xlsx' });
+  const offsetParsed = parseTable(offsetTable);
+  assert.equal(offsetParsed.layout, '字段表');
+  assert.equal(offsetParsed.rows.length, 2);
+  assert.equal(offsetParsed.rows[0].name, '合成数学'); assert.equal(offsetParsed.rows[0].day, 1); assert.equal(offsetParsed.rows[0].startPeriod, 1); assert.equal(offsetParsed.rows[0].endPeriod, 2); assert.equal(offsetParsed.rows[0].weeksText, '1-8');
+  assert.equal(offsetParsed.rows[1].name, '合成数学'); assert.equal(offsetParsed.rows[1].day, 3); assert.equal(offsetParsed.rows[1].startPeriod, 3); assert.equal(offsetParsed.rows[1].endPeriod, 4); assert.equal(offsetParsed.rows[1].weeksText, '1-8');
+
+  const mergedPeriodGrid = parseTable({
+    rows: [
+      ['节次', '星期一', '星期二', '星期三'],
+      ['第1-2节', '合成物理\nA101\n1-8周', '', '合成实验\nC303\n1-16周'],
+      ['', '', '合成化学\nB202\n9-16周', ''],
+      ['第3-4节', '', '', ''],
+      ['', '', '', ''],
+    ],
+    merges: [
+      { s: { r: 1, c: 0 }, e: { r: 2, c: 0 } },
+      { s: { r: 3, c: 0 }, e: { r: 4, c: 0 } },
+      { s: { r: 1, c: 3 }, e: { r: 4, c: 3 } },
+    ],
+    source: { file: 'grid-merged-period.xlsx' },
+  });
+  assert.equal(mergedPeriodGrid.layout, '周网格');
+  assert.equal(mergedPeriodGrid.rows.length, 3);
+  const byName = new Map(mergedPeriodGrid.rows.map(item => [item.name, item]));
+  assert.equal(byName.get('合成物理').startPeriod, 1); assert.equal(byName.get('合成物理').endPeriod, 2);
+  assert.equal(byName.get('合成化学').day, 2); assert.equal(byName.get('合成化学').startPeriod, 1); assert.equal(byName.get('合成化学').endPeriod, 2);
+  assert.equal(byName.get('合成实验').day, 3); assert.equal(byName.get('合成实验').startPeriod, 1); assert.equal(byName.get('合成实验').endPeriod, 4);
+
+  const crlfGrid = parseTable({
+    rows: [
+      ['节次', '星期一', '星期二'],
+      ['第3-4节', '合成高数\r\nA101\r\n1-8周\r\n---\r\n合成线代\r\nB202\r\n9-16周', '合成体育\r\n体育馆\r\n1-8周\r\n\r\n合成音乐\r\nD101\r\n9-16周'],
+    ],
+    source: { file: 'grid-crlf.xlsx' },
+  });
+  assert.equal(crlfGrid.layout, '周网格');
+  assert.equal(crlfGrid.rows.length, 4);
+  assert.equal(crlfGrid.rows[0].name, '合成高数'); assert.equal(crlfGrid.rows[0].location, 'A101'); assert.equal(crlfGrid.rows[0].weeksText, '1-8周');
+  assert.equal(crlfGrid.rows[1].name, '合成线代'); assert.equal(crlfGrid.rows[1].location, 'B202'); assert.equal(crlfGrid.rows[1].weeksText, '9-16周');
+  assert.equal(crlfGrid.rows[2].name, '合成体育'); assert.equal(crlfGrid.rows[2].location, '体育馆'); assert.equal(crlfGrid.rows[2].weeksText, '1-8周');
+  assert.equal(crlfGrid.rows[3].name, '合成音乐'); assert.equal(crlfGrid.rows[3].location, 'D101'); assert.equal(crlfGrid.rows[3].weeksText, '9-16周');
+
+  const customMapped = parseTable({
+    rows: [['课程', '课程全称', '星期', '节次', '周次'], ['简称', '合成数据结构全称', '2', '3-4', '1-16']],
+    source: { file: 'custom-headers.csv' },
+  }, { name: '课程全称' });
+  assert.equal(customMapped.layout, '字段表');
+  assert.equal(customMapped.rows.length, 1);
+  assert.equal(customMapped.rows[0].name, '合成数据结构全称');
+  assert.equal(customMapped.rows[0].day, 2); assert.equal(customMapped.rows[0].startPeriod, 3); assert.equal(customMapped.rows[0].endPeriod, 4);
+  const customFallback = parseTable({
+    rows: [['课程', '课程全称', '星期', '节次', '周次'], ['简称', '合成数据结构全称', '2', '3-4', '1-16']],
+    source: { file: 'custom-headers-fallback.csv' },
+  }, { name: '不存在列' });
+  assert.equal(customFallback.rows[0].name, '简称');
+  pass('non-A1 XLSX vertical merges, merged weekly grid periods, CRLF multi-course grid cells, and explicit custom header precedence');
   const source = { file: 'ocr.png', contentHash: 'a'.repeat(64), recordKey: '0:0' };
   const corrected = buildImportPreview(empty, request([row('corrected', { location: 'I301', source })]));
   const repeated = buildImportPreview({ ...empty, courses: corrected.courses }, request([row('repeat', { location: '1301', source: { ...source, file: 'renamed.png' } })]));

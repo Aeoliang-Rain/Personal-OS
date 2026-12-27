@@ -41,7 +41,7 @@ async function spreadsheets(buffer, source) {
     const sheet = book.Sheets[name];
     const range = XLSX.utils.decode_range(sheet['!fullref'] || sheet['!ref'] || 'A1');
     if (range.e.r >= 5000 || range.e.c >= 100) throw new Error('工作表超过 5000 行或 100 列限制');
-    return { rows: XLSX.utils.sheet_to_json(sheet, { header: 1, range: 0, raw: false, defval: '', blankrows: true }), merges: sheet['!merges'] ?? [], source: { ...source, sheet: name }, confidence: 0.98 };
+    return { rows: XLSX.utils.sheet_to_json(sheet, { header: 1, range: { s: { r: 0, c: 0 }, e: range.e }, raw: false, defval: '', blankrows: true }), merges: sheet['!merges'] ?? [], source: { ...source, sheet: name }, confidence: 0.98 };
   });
 }
 async function recognizeImage(buffer, source, runtime, progress) {
