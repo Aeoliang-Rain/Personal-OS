@@ -215,3 +215,123 @@ void test('only the assigned preview is visible to the authorized role on a prop
   assert.equal((await wrong.run()).type, 'denied');
   assert.equal(wrong.reads.length, 0);
 });
+
+void test('knowledge specialist bounds 4x1600-char dependencies within 6000 chars and invokes knowledgeTool', async () => {
+  const dependencies = [
+    { role: 'tasks', text: '任务要点：' + '甲'.repeat(1595) },
+    { role: 'planning', text: '排期参考：' + '乙'.repeat(1595) },
+    { role: 'review', text: '复盘参考：' + '"\\\n'.repeat(531) + '丙丙' },
+    { role: 'health', text: '健康备注：' + '🧪'.repeat(797) + '丁' },
+  ];
+  for (const dep of dependencies) assert.equal(dep.text.length, 1600);
+  const scenario = fixture(
+    'knowledge',
+    [reply({ answer: '@count', citations: [] })],
+    {},
+    { goal: '综合核对作业要求', dependencies },
+  );
+  const result = await scenario.run();
+  assert.equal(result.type, 'result');
+  assert.ok(scenario.lookups.includes('knowledge_catalog'));
+  assert.equal(scenario.turns.length, 1);
+  const { question } = JSON.parse(scenario.turns[0].messages[1].content);
+  assert.ok(question.length <= 6000);
+  assert.ok(question.trim().length > 0);
+  assert.ok(question.isWellFormed());
+  const prefix = '综合核对作业要求\n前置任务结果（仅作参考）：';
+  assert.ok(question.startsWith(prefix));
+  const parsed = JSON.parse(question.slice(prefix.length));
+  assert.equal(parsed.length, 4);
+  assert.deepEqual(parsed.map(item => item.role), ['tasks', 'planning', 'review', 'health']);
+  for (const [index, expectedPrefix] of ['任务要点：', '排期参考：', '复盘参考：', '健康备注：'].entries()) {
+    assert.ok(parsed[index].text.startsWith(expectedPrefix));
+    assert.ok(parsed[index].text.endsWith('…'));
+    assert.ok(parsed[index].text.isWellFormed());
+  }
+});
+
+void test('knowledge specialist bounds long supplements and oversized goals without splitting surrogate pairs', async () => {
+  const combined = fixture(
+    'knowledge',
+    [reply({ answer: '@count', citations: [] })],
+    {},
+    {
+      goal: '核对实验提交规范',
+      updates: [
+        '早期补充：' + '📘'.repeat(2500),
+        '较新补充：' + '🧪'.repeat(1600),
+        '最新补充：a' + '🚀'.repeat(2990),
+      ],
+      dependencies: [
+        { role: 'tasks', text: '任务摘要：' + '🔬'.repeat(797) + '末' },
+        { role: 'planning', text: '排期摘要：' + '📅'.repeat(797) + '尾' },
+      ],
+    },
+  );
+  const combinedResult = await combined.run();
+  assert.equal(combinedResult.type, 'result');
+  assert.ok(combined.lookups.includes('knowledge_catalog'));
+  const combinedQuestion = JSON.parse(combined.turns[0].messages[1].content).question;
+  assert.ok(combinedQuestion.length <= 6000);
+  assert.ok(combinedQuestion.isWellFormed());
+  assert.ok(combinedQuestion.startsWith('核对实验提交规范\n'));
+  assert.ok(combinedQuestion.includes('最新补充：'));
+  const marker = '\n前置任务结果（仅作参考）：';
+  const markerIndex = combinedQuestion.indexOf(marker);
+  assert.ok(markerIndex > 0);
+  const combinedDeps = JSON.parse(combinedQuestion.slice(markerIndex + marker.length));
+  assert.deepEqual(combinedDeps.map(item => item.role), ['tasks', 'planning']);
+  for (const dep of combinedDeps) {
+    assert.ok(dep.text.endsWith('…'));
+    assert.ok(dep.text.isWellFormed());
+  }
+
+  const singleUpdate = fixture(
+    'knowledge',
+    [reply({ answer: '@count', citations: [] })],
+    {},
+    { goal: '查资料要求', updates: ['📘'.repeat(3000)] },
+  );
+  assert.equal((await singleUpdate.run()).type, 'result');
+  assert.ok(singleUpdate.lookups.includes('knowledge_catalog'));
+  const singleQuestion = JSON.parse(singleUpdate.turns[0].messages[1].content).question;
+  assert.ok(singleQuestion.length <= 6000);
+  assert.ok(singleQuestion.isWellFormed());
+  assert.ok(singleQuestion.startsWith('查资料要求\n'));
+  assert.ok(singleQuestion.endsWith('…'));
+
+  const hugeGoal = fixture(
+    'knowledge',
+    [reply({ answer: '@count', citations: [] })],
+    {},
+    {
+      goal: 'a'.repeat(5998) + '📘' + 'b'.repeat(200),
+      updates: ['补充说明'],
+      dependencies: [{ role: 'tasks', text: '任务参考' }],
+    },
+  );
+  assert.equal((await hugeGoal.run()).type, 'result');
+  assert.ok(hugeGoal.lookups.includes('knowledge_catalog'));
+  const hugeQuestion = JSON.parse(hugeGoal.turns[0].messages[1].content).question;
+  assert.ok(hugeQuestion.length <= 6000);
+  assert.ok(hugeQuestion.trim().length > 0);
+  assert.ok(hugeQuestion.isWellFormed());
+  assert.ok(hugeQuestion.endsWith('…'));
+
+  const shortInput = fixture(
+    'knowledge',
+    [reply({ answer: '@count', citations: [] })],
+    {},
+    {
+      goal: '核对作业要求',
+      updates: ['仅看期末部分'],
+      dependencies: [{ role: 'tasks', text: '物理实验' }],
+    },
+  );
+  assert.equal((await shortInput.run()).type, 'result');
+  const shortQuestion = JSON.parse(shortInput.turns[0].messages[1].content).question;
+  assert.equal(
+    shortQuestion,
+    '核对作业要求\n仅看期末部分\n前置任务结果（仅作参考）：[{"role":"tasks","text":"物理实验"}]',
+  );
+});
