@@ -284,8 +284,11 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : '偏好操作失败，请重试。';
 }
 
+type MemoryClient = ReturnType<typeof createMemoryClient>;
+
 export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   const client = useMemo(() => (api ? createMemoryClient(api) : null), [api]);
+  const [ownerClient, setOwnerClient] = useState<MemoryClient | null>(client);
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -296,7 +299,23 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const lock = useRef(false);
+  if (ownerClient !== client) {
+    setOwnerClient(client);
+    setSnapshot(null);
+    setEditor(null);
+    setConfirmation(null);
+    setMarkdownFallback(null);
+    setError('');
+    setNotice('');
+    setBusy(false);
+  }
+  const mounted = useRef(false);
+  const activeClient = useRef<MemoryClient | null>(null);
+  const clientGeneration = useRef(0);
+  const requestEpoch = useRef(0);
+  const activeAction = useRef(0);
+  const actionSequence = useRef(0);
+  const copySequence = useRef(0);
   const editorRef = useRef<HTMLFormElement>(null);
   const confirmationRef = useRef<HTMLFieldSetElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -319,6 +338,17 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   );
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeClient.current = null;
+      clientGeneration.current += 1;
+      requestEpoch.current += 1;
+      activeAction.current = 0;
+    };
+  }, []);
+
+  useEffect(() => {
     const panel = confirmationRef.current ?? editorRef.current;
     panel?.scrollIntoView?.({ block: 'nearest' });
     panel?.focus?.({ preventScroll: true });
@@ -328,21 +358,43 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   }, [error]);
 
   useEffect(() => {
+    const generation = ++clientGeneration.current;
+    const epoch = ++requestEpoch.current;
+    activeClient.current = client;
+    activeAction.current = 0;
     if (!client) return;
     let active = true;
     void client
       .getSnapshot()
       .then((data) => {
-        if (active) {
+        if (
+          active &&
+          mounted.current &&
+          activeClient.current === client &&
+          generation === clientGeneration.current &&
+          epoch === requestEpoch.current
+        ) {
           setSnapshot(data);
           setError('');
         }
       })
       .catch((cause) => {
-        if (active) setError(message(cause));
+        if (
+          active &&
+          mounted.current &&
+          activeClient.current === client &&
+          generation === clientGeneration.current &&
+          epoch === requestEpoch.current
+        ) {
+          setError(message(cause));
+        }
       });
     return () => {
       active = false;
+      if (activeClient.current === client) activeClient.current = null;
+      clientGeneration.current += 1;
+      requestEpoch.current += 1;
+      activeAction.current = 0;
     };
   }, [client]);
 
@@ -350,29 +402,63 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
     operation: () => Promise<MemorySnapshot>,
     success: string,
   ) {
-    if (lock.current) return;
-    lock.current = true;
+    if (
+      !client ||
+      !mounted.current ||
+      activeClient.current !== client ||
+      activeAction.current !== 0
+    ) {
+      return;
+    }
+    const generation = clientGeneration.current;
+    const epoch = ++requestEpoch.current;
+    const actionId = ++actionSequence.current;
+    activeAction.current = actionId;
     setBusy(true);
     setError('');
     setNotice('');
+    const isCurrent = () =>
+      mounted.current &&
+      activeClient.current === client &&
+      generation === clientGeneration.current &&
+      epoch === requestEpoch.current &&
+      activeAction.current === actionId;
     try {
       const data = await operation();
+      if (!isCurrent()) return;
       setSnapshot(data);
       setEditor(null);
       setConfirmation(null);
       setMarkdownFallback(null);
       setNotice(success);
     } catch (cause) {
+      if (!isCurrent()) return;
       setError(message(cause));
     } finally {
-      lock.current = false;
-      setBusy(false);
+      if (activeAction.current === actionId) {
+        activeAction.current = 0;
+        if (
+          mounted.current &&
+          activeClient.current === client &&
+          generation === clientGeneration.current
+        ) {
+          setBusy(false);
+        }
+      }
     }
   }
 
   function save(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!client || !editor || lock.current) return;
+    if (
+      !client ||
+      !editor ||
+      !mounted.current ||
+      activeClient.current !== client ||
+      activeAction.current !== 0
+    ) {
+      return;
+    }
     let data: CreateMemoryInput;
     try {
       data = input(editor);
@@ -404,7 +490,15 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   }
 
   function confirm() {
-    if (!client || !confirmation || lock.current) return;
+    if (
+      !client ||
+      !confirmation ||
+      !mounted.current ||
+      activeClient.current !== client ||
+      activeAction.current !== 0
+    ) {
+      return;
+    }
     const options = {
       userConfirmed: true as const,
       expectedVersion: confirmation.version,
@@ -448,7 +542,17 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
     preset: MemoryPreset,
     diffItem: MemoryPresetItemDiff,
   ) {
-    if (!snapshot || busy || editing) return;
+    if (
+      !client ||
+      !snapshot ||
+      busy ||
+      editing ||
+      !mounted.current ||
+      activeClient.current !== client ||
+      activeAction.current !== 0
+    ) {
+      return;
+    }
     const base = draft(snapshot, diffItem.existingRecord);
     const next: Editor = {
       ...base,
@@ -474,14 +578,31 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   }
 
   async function copyMarkdown() {
-    if (!snapshot) return;
+    if (
+      !client ||
+      !snapshot ||
+      !mounted.current ||
+      activeClient.current !== client
+    ) {
+      return;
+    }
+    const generation = clientGeneration.current;
+    const epoch = requestEpoch.current;
+    const copyId = ++copySequence.current;
     const markdown = formatPreferencesMarkdown(snapshot);
+    const isStillCurrent = () =>
+      mounted.current &&
+      activeClient.current === client &&
+      generation === clientGeneration.current &&
+      epoch === requestEpoch.current &&
+      copyId === copySequence.current;
     setError('');
     try {
       const clipboard =
         typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
       if (clipboard && typeof clipboard.writeText === 'function') {
         await clipboard.writeText(markdown);
+        if (!isStillCurrent()) return;
         setMarkdownFallback(null);
         setNotice('偏好摘要（Markdown）已复制到剪贴板。');
         return;
@@ -489,6 +610,7 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
     } catch {
       // Fall back to a read-only textarea when clipboard access is unavailable.
     }
+    if (!isStillCurrent()) return;
     setMarkdownFallback(markdown);
     setNotice('剪贴板不可用，已展开 Markdown 摘要供手动复制。');
   }
