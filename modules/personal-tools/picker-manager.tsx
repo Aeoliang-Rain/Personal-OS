@@ -5,6 +5,7 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Input } from '@/components/ui/input';
 import type { ToolsCommand, ToolsModel, ToolsSnapshot } from './contracts';
 import type { usePickerSession } from './picker-session';
+import { finishChoice, remainingChoices, type Rounds } from './picker-round';
 import { pickRandomItem } from './service';
 
 type Props = {
@@ -23,6 +24,9 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   const [pendingTitle, setPendingTitle] = useState<PendingTitle | null>(null);
   const [rolling, setRolling] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [unique, setUnique] = useState(false);
+  const [rounds, setRounds] = useState<Rounds>({});
+  const choices = active && unique ? remainingChoices(active, rounds) : active?.options ?? [];
   const [error, setError] = useState('');
   const attempted = useRef<PendingTitle | null>(null);
   const locked = useRef(false);
@@ -64,13 +68,15 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   }, [busy, pendingTitle]);
 
   function draw() {
-    if (!active || active.options.length < 2 || timer.current !== undefined) return;
+    if (!active || !choices.length || active.options.length < 2 || timer.current !== undefined) return;
     setRolling(true);
     session.setResult('');
     let ticks = 0;
     timer.current = window.setInterval(() => {
-      session.setResult(pickRandomItem(active.options));
+      const result = pickRandomItem(choices);
+      session.setResult(result);
       if (++ticks === 9) {
+        if (unique) setRounds(last => finishChoice(active, last, result));
         window.clearInterval(timer.current);
         timer.current = undefined;
         setRolling(false);
@@ -79,7 +85,7 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   }
 
   const editingTitle = pendingTitle?.id === active?.id ? pendingTitle?.value : active?.title;
-  const disabled = busy || !model.ready || Boolean(pendingTitle);
+  const disabled = (rolling && unique) || busy || !model.ready || Boolean(pendingTitle);
   const addOption = () => {
     if (active && option.trim() && !active.options.includes(option.trim())) {
       void commit({ type: 'addOption', id: active.id, option }, () => setOption(''));
@@ -114,6 +120,19 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
               onNotice?.('随机项目已删除');
             })}><Trash2 />删除项目</Button>
         </div>
+        <div>
+          <label><input type="checkbox" disabled={rolling} checked={unique} onChange={event => {
+            setUnique(event.target.checked);
+            session.setResult('');
+          }} /> 本轮不重复</label>
+          {unique && <>
+            <span role="status">{choices.length ? `还剩 ${choices.length} 项` : '本轮已抽完'}</span>
+            <Button variant="ghost" disabled={rolling} onClick={() => {
+              setRounds(last => ({ ...last, [active.id]: undefined }));
+              session.setResult('');
+            }}>重新开始本轮</Button>
+          </>}
+        </div>
         <div className={`picker-result ${rolling ? 'rolling' : ''}`}>
           <span>{session.result || '准备好了吗？'}</span>
           <small>{rolling ? '正在打乱选项…' : session.result ? '今天就决定是它' : active.options.length >= 2 ? '点击下方按钮开始' : '至少添加两个候选项'}</small>
@@ -142,7 +161,7 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
       </div>
       <DialogFooter>
         <Button variant="outline" disabled={disabled} onClick={() => void commit({ type: 'resetPickers' }, () => session.select('lunch'))}>恢复示例</Button>
-        <Button onClick={draw} disabled={disabled || rolling || !active || active.options.length < 2}>
+        <Button onClick={draw} disabled={disabled || rolling || !choices.length || !active || active.options.length < 2}>
           {rolling ? <LoaderCircle className="spin" /> : <Dices />}{rolling ? '抽取中' : active ? `抽取“${active.title}”` : '开始抽取'}
         </Button>
       </DialogFooter>
