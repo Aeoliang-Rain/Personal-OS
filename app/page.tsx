@@ -1350,7 +1350,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
         const snapshot = await window.qishiDesktop.backupData(current);
         if (!snapshot.ok) throw new Error('导入前备份失败，未修改现有数据');
       } else {
-        downloadBackup(current, `汐刻导入前备份-${new Date().toISOString().slice(0, 10)}.json`);
+        downloadBackup(current, `汐刻导入前备份-${shanghaiClock().date}.json`);
       }
       if (desktopTools) {
         const request = makeToolRequest(importTools, backupToolsBasis.current);
@@ -1400,7 +1400,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
       if (result.ok) showNotice('导出成功');
       return;
     }
-    downloadBackup(data, `汐刻日程-${new Date().toISOString().slice(0, 10)}.json`);
+    downloadBackup(data, `汐刻日程-${shanghaiClock().date}.json`);
   };
 
   const importScheduleFile = async () => {
