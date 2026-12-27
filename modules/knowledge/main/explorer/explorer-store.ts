@@ -36,6 +36,8 @@ export class ExplorerStore {
     // Same-content moves are represented by the surviving location, not an extra missing file.
     this.db.exec(`DELETE FROM knowledge_explorer_nodes WHERE missing=1 AND kind='file' AND EXISTS(
       SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id WHERE f.hash=knowledge_explorer_nodes.file_hash)`);
+    // Deleted or renamed subdirectories are pruned rather than kept as permanent missing ghost folders.
+    this.db.prepare("DELETE FROM knowledge_explorer_nodes WHERE folder_id=? AND missing=1 AND kind='directory'").run(folderId);
   }
   backfill() {
     const folders = this.db.prepare('SELECT id,path FROM knowledge_folders').all() as { id: string; path: string }[];
@@ -48,8 +50,8 @@ export class ExplorerStore {
         [...directories].map(directory => ({ path: directory, modifiedAt: '' })));
     }
   }
-  directories(folderId: string) { return (this.db.prepare("SELECT * FROM knowledge_explorer_nodes WHERE folder_id=? AND kind='directory' ORDER BY path_key").all(folderId) as Row[]).map(node); }
-  get(folderId: string, key: string) { const row = this.db.prepare('SELECT * FROM knowledge_explorer_nodes WHERE folder_id=? AND path_key=?').get(folderId, key) as Row | undefined; return row ? node(row) : null; }
+  directories(folderId: string) { return (this.db.prepare("SELECT * FROM knowledge_explorer_nodes WHERE folder_id=? AND kind='directory' AND missing=0 ORDER BY path_key").all(folderId) as Row[]).map(node); }
+  get(folderId: string, key: string) { const row = this.db.prepare("SELECT * FROM knowledge_explorer_nodes WHERE folder_id=? AND path_key=? AND (kind='file' OR missing=0)").get(folderId, key) as Row | undefined; return row ? node(row) : null; }
   markRecognized(hash: string) { this.db.prepare('UPDATE knowledge_explorer_nodes SET recognized_hash=? WHERE file_hash=? AND missing=0').run(hash, hash); }
   snapshot(folderId: string, includeTitles = false): ExplorerSnapshot[] {
     const rows = this.db.prepare(`SELECT n.*,d.status AS document_status,d.parser_version,
@@ -65,7 +67,7 @@ export class ExplorerStore {
       LEFT JOIN knowledge_classification_reviews r ON r.file_hash=n.file_hash
       LEFT JOIN (SELECT file_hash,source_parser_version,count(*) AS n,max(section_type='assignment') AS has_assignment FROM knowledge_assignment_sections
         WHERE status IN ('candidate','confirmed') GROUP BY file_hash,source_parser_version) s ON s.file_hash=n.file_hash AND s.source_parser_version=d.parser_version AND d.parser_version=?
-      WHERE n.folder_id=?`).all(Number(includeTitles), CURRENT_PARSER_VERSION, ANALYSIS_VERSION, CURRENT_PARSER_VERSION, folderId) as
+      WHERE n.folder_id=? AND (n.kind='file' OR n.missing=0)`).all(Number(includeTitles), CURRENT_PARSER_VERSION, ANALYSIS_VERSION, CURRENT_PARSER_VERSION, folderId) as
       (Row & { document_title: string | null; document_status: string | null; parser_version: string | null; cached_category: string | null; cached_course: string | null; confidence: number | null; manual_category: string | null; manual_course: string | null; legacy_category: string | null; hints_json: string | null; assignment_count: number; has_assignment: number })[];
     return rows.map(row => ({ ...node(row), documentTitle: row.document_title, cachedCategory: row.cached_category, manualCategory: row.manual_category, legacyCategory: row.legacy_category,
       cachedCourse: row.cached_course, manualCourse: row.manual_course, confidence: row.confidence, contentCourses: row.hints_json ? JSON.parse(row.hints_json).contentCourses ?? [] : [],
