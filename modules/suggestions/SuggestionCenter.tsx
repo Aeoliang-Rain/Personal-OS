@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ProactiveSettings } from './ProactiveSettings';
+import { SuggestionInsights } from './SuggestionInsights';
 import { createProactiveClient } from './experience/experience-client';
 import { displaySuggestionStatus, selectSuggestions, suggestionStatusLabels, suggestionTypeLabels, proactiveTime } from './experience/experience-presentation';
 import type { ProactiveDesktopApi, ProactivePlanningDraft } from './experience/experience-types';
@@ -74,6 +75,7 @@ export function SuggestionCenter({ api, settingsOnly = false, canStart = true, b
         event.preventDefault(); if (client) void run(() => client.snooze(snooze.item.id, new Date(`${snooze.until}:00+08:00`).toISOString(), options(snapshot)), '稍后意愿已保存；不会发送系统通知。');
       }}><label htmlFor="suggestion-snooze">稍后时间（北京时间）</label><input id="suggestion-snooze" type="datetime-local" required value={snooze.until} disabled={busy} onChange={event => setSnooze({ ...snooze, until: event.target.value })} />
         <p>到时手动重新载入；仍需冷却结束且建议未失效。此时间不承诺通知，也可能因到期无法恢复。</p><div className="proactive-actions"><Button type="button" variant="outline" disabled={busy} onClick={() => setSnooze(null)}>取消稍后</Button><Button type="submit" disabled={busy}>保存稍后时间</Button></div></form>}
+      <SuggestionInsights snapshot={snapshot} now={now} />
     </>)}
     {error && <p className="proactive-error" role="alert" ref={errorRef}>{error}{paused && ' 本次已停止显示建议；关闭设置尚未确认保存，请重试。'}</p>}
     {notice && <output className="proactive-notice" aria-live="polite">{notice}</output>}
