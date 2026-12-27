@@ -145,6 +145,60 @@ void test('PPTX deduplicates AlternateContent Choice/Fallback and preserves Fall
   assert.equal(content.pages[1].text, '仅回退幻灯片');
   assert.equal(content.pages[2].text, '行内：仅回退行内');
 }));
+function pptxTargetZip(target, text, targetMode) {
+  const modeAttr = targetMode === undefined ? '' : ` TargetMode="${targetMode}"`;
+  const slide = `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+  return officeZip({
+    'ppt/presentation.xml': '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="${target}"${modeAttr}/></Relationships>`,
+    'ppt/slides/slide1.xml': slide,
+    'secret.xml': slide,
+  });
+}
+void test('PPTX normalizes backslash and root-relative dot targets while rejecting path traversals', () => fixture(async ({ manager, add }) => {
+  for (const [name, target, text, targetMode] of [
+    ['win-backslash.pptx', 'slides\\slide1.xml', '反斜杠路径幻灯片', undefined],
+    ['root-dot.pptx', '/ppt/./slides/slide1.xml', '根目录点段幻灯片', undefined],
+    ['root-dotdot.pptx', '/ppt/slides/../slides/slide1.xml', '根目录回退归一化幻灯片', undefined],
+    ['win-root-backslash.pptx', '\\ppt\\slides\\slide1.xml', '根目录反斜杠幻灯片', undefined],
+    ['internal-mode.pptx', 'slides/slide1.xml', '内部关系幻灯片', 'Internal'],
+  ]) {
+    const file = await add(name, pptxTargetZip(target, text, targetMode)), content = await parsed(manager, file);
+    assert.equal(content.status, 'completed', `${name}: ${JSON.stringify(manager.getStatus(file.hash))}`);
+    assert.equal(content.pageCount, 1);
+    assert.equal(content.pages[0].text, text);
+  }
+  for (const [name, target] of [
+    ['root-traversal.pptx', '/ppt/slides/../../secret.xml'],
+    ['win-traversal.pptx', '..\\..\\secret.xml'],
+    ['root-escape-reenter.pptx', '/ppt/slides/../../../ppt/slides/slide1.xml'],
+    ['double-slash.pptx', '//ppt/slides/slide1.xml'],
+  ]) {
+    const file = await add(name, pptxTargetZip(target, `blocked-${name}`));
+    await parsed(manager, file);
+    const status = manager.getStatus(file.hash);
+    assert.equal(status.status, 'failed', `${name}: expected failure`);
+    assert.equal(status.errorCode, 'INVALID_DOCUMENT', `${name}: ${JSON.stringify(status)}`);
+    assert.match(status.errorMessage, /幻灯片路径无效/);
+    assert.equal(manager.getDocumentContent(file.hash).pages.length, 0);
+  }
+}));
+void test('PPTX rejects External TargetMode case-insensitively', () => fixture(async ({ manager, add }) => {
+  for (const [name, targetMode] of [
+    ['external-exact.pptx', 'External'],
+    ['external-lower.pptx', 'external'],
+    ['external-upper.pptx', 'EXTERNAL'],
+    ['external-padded.pptx', ' External '],
+  ]) {
+    const file = await add(name, pptxTargetZip('slides/slide1.xml', `external-${name}`, targetMode));
+    await parsed(manager, file);
+    const status = manager.getStatus(file.hash);
+    assert.equal(status.status, 'failed', `${name}: expected failure`);
+    assert.equal(status.errorCode, 'INVALID_DOCUMENT', `${name}: ${JSON.stringify(status)}`);
+    assert.match(status.errorMessage, /幻灯片关系无效/);
+    assert.equal(manager.getDocumentContent(file.hash).pages.length, 0);
+  }
+}));
 void test('TXT and MD preserve Unicode text; UTF-16 BOM is supported', () => fixture(async ({ manager, add }) => {
   for (const [name, bytes, expected, type] of [
     ['notes.txt', Buffer.from('中文\r\n正文'), '中文\r\n正文', 'txt'],
