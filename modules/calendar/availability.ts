@@ -1,14 +1,16 @@
-import { interval, overlap, shiftDate, validTime, type EventInput } from './domain.mjs';
+import { effectiveCourses, interval, overlap, shiftDate, validTime, type EventInput } from './domain.mjs';
 import { queryCalendar } from './read';
 import type { CalendarSnapshot, DateRange } from './contracts';
 
 export function checkConflicts(snapshot: CalendarSnapshot, candidate: EventInput) {
   const { date, endDate } = interval(candidate);
-  const view = queryCalendar(snapshot, { startDate: date, endDate });
+  const courses = effectiveCourses([...snapshot.courses], [...snapshot.annotations])
+    .filter(course => course.date >= date && course.date <= endDate)
+    .map(course => ({ ...course, absent: false }));
+  const events = snapshot.events.filter(event => !event.completed);
   return {
-    revision: view.revision,
-    conflicts: [...view.courses.filter(course => !course.absent), ...view.events.filter(event => !event.completed)]
-      .filter(event => event.id !== candidate.id && overlap(candidate, event)),
+    revision: snapshot.revision,
+    conflicts: [...courses, ...events].filter(event => event.id !== candidate.id && overlap(candidate, event)),
   };
 }
 
