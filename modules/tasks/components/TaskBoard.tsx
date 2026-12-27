@@ -151,6 +151,9 @@ export function TaskBoard({
     }
   }
   const visible = tasks.filter((task) => taskMatchesFilter(task, filter));
+  const originalClock = editing?.dueAt
+    ? new Date(Date.parse(editing.dueAt) + 8 * 3600000).toISOString().slice(11, 23)
+    : '23:59:59.000';
   const form = (
     <form
       className="quest-form"
@@ -166,7 +169,7 @@ export function TaskBoard({
               courseKey,
               project,
               source: homework ? '课程作业' : course?.name || project || (editing?.source !== '课程作业' ? editing?.source : '') || '个人任务',
-              dueAt: due ? editing?.dueAt && new Date(Date.parse(editing.dueAt) + 8 * 3600000).toISOString().slice(0, 10) === due ? editing.dueAt : `${due}T23:59:59+08:00` : null,
+              dueAt: due ? `${due}T${originalClock}+08:00` : null,
               priority,
               estimatedMinutes: editing?.estimatedMinutes ?? null,
             });
@@ -250,6 +253,7 @@ export function TaskBoard({
               change();
             }}
           />
+          {due && <small>北京时间 {originalClock.slice(0, 8)} 截止</small>}
         </label>
         <label>
           优先级
