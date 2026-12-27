@@ -145,4 +145,93 @@ void (async () => {
     ctx.sql(db=>{const row=db.prepare("SELECT * FROM knowledge_explorer_nodes WHERE kind='file'").get(); assert(!Object.values(row).some(value=>String(value).includes('Magnetic domain structure')));});
     assert.deepEqual(fs.readFileSync(original),bytes); assert.equal(fs.statSync(original).mtimeMs,mtime); assert(fs.readdirSync(ctx.data).every(name=>/^knowledge.sqlite(?:-wal|-shm)?$/.test(name)));
   }));
+  void test('paused folders block resolveExplorerFile while dual-copy active folder opens cleanly', () => fixture(async ctx => {
+    const root = path.dirname(ctx.source);
+    const pausedDir = path.join(root, 'a-paused'), activeDir = path.join(root, 'b-active');
+    fs.mkdirSync(pausedDir); fs.mkdirSync(activeDir);
+    fs.writeFileSync(path.join(pausedDir, 'only-paused.txt'), 'private paused file');
+    fs.writeFileSync(path.join(pausedDir, 'paused-copy.txt'), 'dual copy content');
+    const activeCopy = path.join(activeDir, 'active-copy.txt');
+    fs.writeFileSync(activeCopy, 'dual copy content');
+    const pausedFolder = await ctx.manager.addFolder(pausedDir); await ctx.manager.scanFolder(pausedFolder.id);
+    const activeFolder = await ctx.manager.addFolder(activeDir); await ctx.manager.scanFolder(activeFolder.id);
+    await ctx.manager.setFolderEnabled(pausedFolder.id, false);
+    const pausedEntries = ctx.manager.browseExplorer({ folderId: pausedFolder.id }).entries;
+    const onlyPaused = pausedEntries.find(node => node.name === 'only-paused.txt');
+    const pausedCopy = pausedEntries.find(node => node.name === 'paused-copy.txt');
+    const activeEntry = ctx.manager.browseExplorer({ folderId: activeFolder.id }).entries.find(node => node.name === 'active-copy.txt');
+    assert(onlyPaused && pausedCopy && activeEntry);
+    await assert.rejects(ctx.manager.resolveExplorerFile(pausedFolder.id, onlyPaused.key), /暂停/);
+    await assert.rejects(ctx.manager.resolveExplorerFile(pausedFolder.id, pausedCopy.key), /暂停/);
+    assert.equal((await ctx.manager.resolveExplorerFile(activeFolder.id, activeEntry.key)).path, activeCopy);
+  }));
+  void test('scheduleRecognition stops mid-run when a folder is paused or removed and recovers on re-enable', () => fixture(async ctx => {
+    const root = path.dirname(ctx.source);
+    const pauseDir = path.join(root, 'rec-paused'), dbPath = path.join(ctx.data, 'rec-midrun.sqlite');
+    fs.mkdirSync(pauseDir);
+    fs.writeFileSync(path.join(pauseDir, '01-first.txt'), 'Homework\n1. First question');
+    fs.writeFileSync(path.join(pauseDir, '02-second.txt'), 'Homework\n1. Second question');
+    let releaseFirst; const firstStarted = new Promise(resolve => { releaseFirst = resolve; });
+    let allowFirstFinish; const holdFirst = new Promise(resolve => { allowFirstFinish = resolve; });
+    const parsedFiles = [];
+    const manager = new KnowledgeManager(dbPath, {
+      searchWorkerPath: path.join(runtime, 'knowledge-search-worker.cjs'),
+      executeDocument: async file => {
+        parsedFiles.push(file.filename);
+        if (parsedFiles.length === 1) { releaseFirst(); await holdFirst; }
+        const text = fs.readFileSync(file.locations[0].path, 'utf8');
+        return { fileHash: file.hash, title: file.filename, status: 'completed', parserType: 'txt', pageCount: 1, pages: [{ pageNumber: 1, text }] };
+      },
+    });
+    try {
+      const folder = await manager.addFolder(pauseDir);
+      await manager.scanFolder(folder.id, { recognize: true });
+      await firstStarted;
+      await manager.setFolderEnabled(folder.id, false);
+      allowFirstFinish();
+      await manager.whenIdle();
+      assert.equal(parsedFiles.length, 1);
+      const entries = manager.browseExplorer({ folderId: folder.id });
+      assert.equal(entries.recognition.running, false);
+      for (const entry of entries.entries) {
+        assert.equal(manager.getAssignmentSections(`document_${entry.hash}`).length, 0);
+      }
+      // Re-enabling and scanning with recognize recovers both files cleanly.
+      await manager.setFolderEnabled(folder.id, true);
+      await manager.scanFolder(folder.id, { recognize: true });
+      await manager.whenIdle();
+      const recovered = manager.browseExplorer({ folderId: folder.id });
+      assert.equal(recovered.entries.length, 2);
+      for (const entry of recovered.entries) {
+        assert.equal(manager.getStatus(entry.hash).status, 'completed');
+        assert.equal(manager.getAssignmentSections(`document_${entry.hash}`).length, 1);
+      }
+      // Removing a folder mid-recognition also stops cleanly without throwing.
+      const removeDir = path.join(root, 'rec-removed'); fs.mkdirSync(removeDir);
+      fs.writeFileSync(path.join(removeDir, '01-rm.txt'), 'Homework\n1. Removed first');
+      fs.writeFileSync(path.join(removeDir, '02-rm.txt'), 'Homework\n1. Removed second');
+      const beforeRemoveCount = parsedFiles.length;
+      let releaseRm; const rmStarted = new Promise(resolve => { releaseRm = resolve; });
+      let allowRmFinish; const holdRm = new Promise(resolve => { allowRmFinish = resolve; });
+      const prevHook = parsedFiles.length;
+      const manager2 = new KnowledgeManager(path.join(ctx.data, 'rec-remove.sqlite'), {
+        searchWorkerPath: path.join(runtime, 'knowledge-search-worker.cjs'),
+        executeDocument: async file => {
+          parsedFiles.push(file.filename);
+          if (parsedFiles.length === prevHook + 1) { releaseRm(); await holdRm; }
+          const text = fs.readFileSync(file.locations[0].path, 'utf8');
+          return { fileHash: file.hash, title: file.filename, status: 'completed', parserType: 'txt', pageCount: 1, pages: [{ pageNumber: 1, text }] };
+        },
+      });
+      try {
+        const rmFolder = await manager2.addFolder(removeDir);
+        await manager2.scanFolder(rmFolder.id, { recognize: true });
+        await rmStarted;
+        await manager2.removeFolder(rmFolder.id);
+        allowRmFinish();
+        await manager2.whenIdle();
+        assert.equal(parsedFiles.length - beforeRemoveCount, 1);
+      } finally { await manager2.close(); }
+    } finally { await manager.close(); }
+  }));
 })().catch(error=>{console.error(error);process.exitCode=1;});

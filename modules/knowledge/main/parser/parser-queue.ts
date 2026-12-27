@@ -40,11 +40,12 @@ export class ParserQueue {
       const hash = this.pending.shift()!, attempt = this.store.getAttempt(hash);
       if (!attempt || !this.store.start(hash, attempt)) continue;
       const file = this.getFile(hash);
-      if (!file) continue;
+      if (!file) { this.store.fail(hash, attempt, 'NOT_INDEXED', '文件已不在资料索引中'); continue; }
       this.controller = new AbortController();
       try {
         const content = await this.execute(file, this.controller.signal);
         if (this.closed) this.store.requeue(hash, attempt);
+        else if (!this.getFile(hash)) this.store.fail(hash, attempt, 'NOT_INDEXED', '文件已不在资料索引中');
         else this.store.complete(hash, attempt, content);
       } catch (error) {
         if (this.closed) this.store.requeue(hash, attempt);

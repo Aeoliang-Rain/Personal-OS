@@ -276,4 +276,42 @@ void test('unique long course title stems reconcile folder aliases locally, with
   assert.equal(view.course.courseId, 'magnetism'); assert(ctx.calls[0].input.knownCourses.includes('星光场与磁性物理'));
   const count = ctx.calls.length; await ctx.manager.listKnowledgeCourses(); assert.equal(ctx.manager.getDocumentProfile(file.hash).course.courseId, 'magnetism'); assert.equal(ctx.calls.length, count);
 }));
+
+void test('paused folders block AI analysis upload and dual-copy omits paused folder metadata', () => fixture(async ctx => {
+  const pausedRoot = path.join(ctx.root, 'a-paused', '私密暂停课程');
+  const activeRoot = path.join(ctx.root, 'b-active', '半导体物理');
+  fs.mkdirSync(pausedRoot, { recursive: true }); fs.mkdirSync(activeRoot, { recursive: true });
+  fs.writeFileSync(path.join(pausedRoot, 'only-paused.txt'), '私密笔记内容，暂停后禁止上传 AI。');
+  fs.writeFileSync(path.join(pausedRoot, 'secret-private-copy.txt'), '磁畴结构与能带理论，双份内容测试。');
+  fs.writeFileSync(path.join(activeRoot, 'public-lecture.txt'), '磁畴结构与能带理论，双份内容测试。');
+  const pausedFolder = await ctx.manager.addFolder(path.join(ctx.root, 'a-paused'));
+  await ctx.manager.scanFolder(pausedFolder.id);
+  const activeFolder = await ctx.manager.addFolder(path.join(ctx.root, 'b-active'));
+  await ctx.manager.scanFolder(activeFolder.id);
+  const onlyPaused = ctx.manager.listFiles({ folderId: pausedFolder.id }).files.find(file => file.locations.some(loc => loc.filename === 'only-paused.txt'));
+  const dual = ctx.manager.listFiles({ folderId: activeFolder.id }).files.find(file => file.locations.some(loc => loc.filename === 'public-lecture.txt'));
+  assert(onlyPaused && dual);
+  ctx.manager.parseFile(onlyPaused.hash); ctx.manager.parseFile(dual.hash); await ctx.manager.whenIdle();
+  await ctx.manager.setFolderEnabled(pausedFolder.id, false);
+  await assert.rejects(ctx.manager.analyzeFile(onlyPaused.hash), /解析/);
+  const batch = await ctx.manager.analyzeUnanalyzed({ folderId: pausedFolder.id });
+  assert.equal(batch.queued, 0); assert.equal(batch.remaining, 0);
+  assert.equal(ctx.calls.length, 0);
+  // Dual-copy active fallback succeeds without leaking paused folder name, path, or filename.
+  const view = await ctx.analyze(dual.hash);
+  assert.equal(view.analysis.status, 'completed'); assert.equal(ctx.calls.length, 1);
+  const sent = ctx.calls[0].input;
+  assert.equal(sent.filename, 'public-lecture.txt');
+  assert(sent.hints.folderNames.includes('半导体物理'));
+  assert(!JSON.stringify(sent).includes('私密暂停课程'));
+  assert(!JSON.stringify(sent).includes('a-paused'));
+  assert(!JSON.stringify(sent).includes('secret-private-copy'));
+  // Pausing a folder while an AI request is in flight blocks publishing the completed profile.
+  await ctx.manager.setFolderEnabled(pausedFolder.id, true);
+  let release; ctx.respond(input => new Promise(resolve => { release = () => resolve({ result: result(input), model: 'fixture' }); }));
+  await ctx.manager.analyzeFile(onlyPaused.hash); await until(() => !!release);
+  await ctx.manager.setFolderEnabled(pausedFolder.id, false);
+  release(); await ctx.manager.whenIdle();
+  assert.notEqual(ctx.manager.getDocumentProfile(onlyPaused.hash).analysis.status, 'completed');
+}));
 })().catch(error => { console.error(error); process.exitCode = 1; });

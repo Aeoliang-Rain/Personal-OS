@@ -181,4 +181,83 @@ void test('PDF text extraction runs from shipped assets without installed parser
     assert(path.basename(standalone).startsWith('qishi-parser-runtime-')); fs.rmSync(standalone, { recursive: true, force: true });
   }
 }));
+void test('paused folders block parsing with zero disk reads and dual-copy falls back to active folder without leaking paused copy', async () => {
+  const executed = [];
+  await fixture(async ({ manager, source }) => {
+    const root = path.dirname(source);
+    const pausedDir = path.join(root, 'a-paused'), activeDir = path.join(root, 'b-active');
+    fs.mkdirSync(pausedDir); fs.mkdirSync(activeDir);
+    fs.writeFileSync(path.join(pausedDir, 'only-paused.txt'), 'secret paused body');
+    fs.writeFileSync(path.join(pausedDir, 'secret-title.txt'), 'shared dual body');
+    fs.writeFileSync(path.join(activeDir, 'public-title.txt'), 'shared dual body');
+    const pausedFolder = await manager.addFolder(pausedDir); await manager.scanFolder(pausedFolder.id);
+    const activeFolder = await manager.addFolder(activeDir); await manager.scanFolder(activeFolder.id);
+    const onlyPaused = manager.listFiles({ folderId: pausedFolder.id }).files.find(file => file.locations.some(loc => loc.filename === 'only-paused.txt'));
+    const shared = manager.listFiles({ folderId: activeFolder.id }).files.find(file => file.locations.some(loc => loc.filename === 'public-title.txt'));
+    assert(onlyPaused && shared);
+    await manager.setFolderEnabled(pausedFolder.id, false);
+    assert.throws(() => manager.parseFile(onlyPaused.hash), error => error.code === 'NOT_INDEXED');
+    await manager.whenIdle();
+    assert.equal(executed.length, 0);
+    assert.equal(manager.getStatus(onlyPaused.hash), null);
+    assert.equal(manager.getDocumentContent(onlyPaused.hash), null);
+    const content = await parsed(manager, shared);
+    assert.equal(content.status, 'completed');
+    assert.equal(executed.length, 1);
+    assert.equal(executed[0].filename, 'public-title.txt');
+    assert.deepEqual(executed[0].locations.map(item => item.rootPath), [activeFolder.path]);
+    assert.equal(executed[0].locations[0].path, path.join(activeFolder.path, 'public-title.txt'));
+    assert(!JSON.stringify(executed[0]).includes('a-paused'));
+    assert(!JSON.stringify(executed[0]).includes('secret-title'));
+  }, async file => {
+    executed.push(file);
+    const text = fs.readFileSync(file.locations[0].path, 'utf8');
+    return { fileHash: file.hash, title: file.filename.replace(/\.[^.]+$/, ''), parserType: 'txt', status: 'completed', pageCount: 1, pages: [{ pageNumber: 1, text }] };
+  });
+  // Verify real worker path on dual-copy fallback never leaks paused filename as fallback title.
+  await fixture(async ({ manager, source }) => {
+    const root = path.dirname(source);
+    const pausedDir = path.join(root, 'a-paused'), activeDir = path.join(root, 'b-active');
+    fs.mkdirSync(pausedDir); fs.mkdirSync(activeDir);
+    fs.writeFileSync(path.join(pausedDir, 'secret-title.txt'), 'real worker dual copy');
+    fs.writeFileSync(path.join(activeDir, 'public-title.txt'), 'real worker dual copy');
+    const pausedFolder = await manager.addFolder(pausedDir); await manager.scanFolder(pausedFolder.id);
+    const activeFolder = await manager.addFolder(activeDir); await manager.scanFolder(activeFolder.id);
+    const shared = manager.listFiles({ folderId: activeFolder.id }).files[0];
+    await manager.setFolderEnabled(pausedFolder.id, false);
+    const content = await parsed(manager, shared);
+    assert.equal(content.status, 'completed');
+    assert.equal(content.title, 'public-title');
+    assert.equal(content.pages[0].text, 'real worker dual copy');
+  });
+});
+void test('pausing a folder mid-parse prevents committing pages and skips queued jobs without stranding status', async () => {
+  let release; const wait = new Promise(resolve => { release = resolve; });
+  const executed = [];
+  await fixture(async ({ manager, add, filename }) => {
+    const first = await add('first.txt', 'first body'), second = await add('second.txt', 'second body');
+    const folder = manager.listFolders()[0];
+    manager.parseFile(first.hash); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.getStatus(first.hash).status, 'processing');
+    manager.parseFile(second.hash); assert.equal(manager.getStatus(second.hash).status, 'pending');
+    await manager.setFolderEnabled(folder.id, false);
+    release(); await manager.whenIdle();
+    assert.deepEqual(executed, [first.hash]);
+    assert.equal(manager.getStatus(first.hash).status, 'failed');
+    assert.equal(manager.getStatus(first.hash).errorCode, 'NOT_INDEXED');
+    assert.equal(manager.getDocumentContent(first.hash).pages.length, 0);
+    assert.equal(manager.getStatus(second.hash).status, 'failed');
+    assert.equal(manager.getStatus(second.hash).errorCode, 'NOT_INDEXED');
+    const db = new DatabaseSync(filename, { readOnly: true });
+    try { assert.equal(db.prepare('SELECT COUNT(*) AS count FROM knowledge_document_pages').get().count, 0); }
+    finally { db.close(); }
+    await manager.setFolderEnabled(folder.id, true);
+    assert.equal((await parsed(manager, first)).status, 'completed');
+    assert.equal((await parsed(manager, second)).status, 'completed');
+  }, async file => {
+    executed.push(file.hash);
+    if (executed.length === 1) await wait;
+    return { fileHash: file.hash, title: file.filename, parserType: 'txt', status: 'completed', pageCount: 1, pages: [{ pageNumber: 1, text: 'parsed' }] };
+  });
+});
 })().catch(error => { console.error(error); process.exitCode = 1; });

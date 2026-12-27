@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { KnowledgeDatabase } from './knowledge-database';
 import { resolveKnowledgeFolder, scanKnowledgeFolder } from './knowledge-indexer';
-import { knowledgeFileType, type KnowledgeFileQuery } from '../contracts/knowledge-types';
+import { knowledgeFileType, type KnowledgeFile, type KnowledgeFileQuery, type KnowledgeFolder } from '../contracts/knowledge-types';
 import { ParserQueue } from './parser/parser-queue';
 import { createWorkerExecutor } from './parser/worker-executor';
 import type { DocumentExecutor, ParserFile } from '../contracts/parser/document-types';
@@ -66,15 +66,29 @@ export class KnowledgeManager {
     this.getCourses = options.getCourses ?? (() => Promise.resolve([]));
     this.documentAnalyzer = options.documentAnalyzer ?? createDocumentAnalyzer(options.getAiConfig ?? (() => Promise.resolve({ endpoint: '', model: '', apiKey: '' })), options.analysisFetch);
     this.analysisQueue = new AnalysisQueue(this.database.profiles, this.documentAnalyzer,
-      hash => ({ file: this.database.getFile(hash), folders: this.database.listFolders(), courses: this.courses }), () => this.listKnowledgeCourses(), options.analysisTimeoutMs);
+      hash => ({ ...this.activeFile(hash), courses: this.courses }), () => this.listKnowledgeCourses(), options.analysisTimeoutMs);
+  }
+
+  private activeFile(hash: string): { file: KnowledgeFile | null; folders: KnowledgeFolder[] } {
+    const folders = this.database.listFolders().filter(folder => folder.enabled);
+    const file = this.database.getFile(hash);
+    if (!file) return { file: null, folders };
+    const enabled = new Set(folders.map(folder => folder.id));
+    const locations = file.locations.filter(location => enabled.has(location.sourceFolderId));
+    if (!locations.length) return { file: null, folders };
+    return { file: { ...file, ...locations[0], locations }, folders };
+  }
+
+  private isFolderEnabled(id: string): boolean {
+    return this.database.listFolders().some(folder => folder.id === id && folder.enabled);
   }
 
   private parserFile(hash: string): ParserFile | null {
-    const file = this.database.getFile(hash);
-    if (!file?.locations.length) return null;
-    const folders = this.database.listFolders();
+    const { file, folders } = this.activeFile(hash);
+    if (!file) return null;
+    const roots = new Map(folders.map(folder => [folder.id, folder.path]));
     return { hash: file.hash, filename: file.filename, extension: file.extension,
-      locations: file.locations.map(item => ({ path: item.path, rootPath: folders.find(folder => folder.id === item.sourceFolderId)!.path,
+      locations: file.locations.map(item => ({ path: item.path, rootPath: roots.get(item.sourceFolderId)!,
         extension: item.extension })) };
   }
 
@@ -120,24 +134,27 @@ export class KnowledgeManager {
   private scheduleRecognition(id: string) {
     const state = { running: true, processed: 0, total: 0 }; this.recognitionStates.set(id, state);
     this.recognition = this.recognition.catch(() => {}).then(async () => {
-      const nodes = [...new Map(this.database.explorer.snapshot(id).filter(node => node.kind === 'file' && !node.missing && knowledgeFileType(node.extension) !== 'unknown').map(node => [node.hash!, node])).values()];
-      state.total = nodes.length;
-      try { for (const node of nodes) {
-        if (this.closed) break;
-        try {
-          const file = this.database.getFile(node.hash!); if (!file) continue;
-          const status = this.database.documents.getStatus(file.hash);
-          const needsParse = !status || status.status !== 'failed' && status.parserVersion !== CURRENT_PARSER_VERSION;
-          if (needsParse) this.parserQueue.enqueueParse(file.hash);
-          await this.parserQueue.whenIdle();
-          if (this.closed) break;
-          if (this.database.getFile(file.hash) && this.database.documents.getStatus(file.hash)?.status === 'completed' && (needsParse || node.recognizedHash !== file.hash)) {
-            this.database.assignments.detectAssignmentSections(`document_${file.hash}`);
-            this.database.explorer.markRecognized(file.hash);
-          }
-        } catch { /* A failed parse/detection never stops other files or removes the index. */ }
-        finally { state.processed++; }
-      } } finally { state.running = false; }
+      try {
+        if (this.closed || !this.isFolderEnabled(id)) return;
+        const nodes = [...new Map(this.database.explorer.snapshot(id).filter(node => node.kind === 'file' && !node.missing && knowledgeFileType(node.extension) !== 'unknown').map(node => [node.hash!, node])).values()];
+        state.total = nodes.length;
+        for (const node of nodes) {
+          if (this.closed || !this.isFolderEnabled(id)) break;
+          try {
+            const file = this.database.getFile(node.hash!); if (!file) continue;
+            const status = this.database.documents.getStatus(file.hash);
+            const needsParse = !status || (status.status === 'failed' ? status.errorCode === 'NOT_INDEXED' : status.parserVersion !== CURRENT_PARSER_VERSION);
+            if (needsParse) this.parserQueue.enqueueParse(file.hash);
+            await this.parserQueue.whenIdle();
+            if (this.closed || !this.isFolderEnabled(id)) break;
+            if (this.database.getFile(file.hash) && this.database.documents.getStatus(file.hash)?.status === 'completed' && (needsParse || node.recognizedHash !== file.hash)) {
+              this.database.assignments.detectAssignmentSections(`document_${file.hash}`);
+              this.database.explorer.markRecognized(file.hash);
+            }
+          } catch { /* A failed parse/detection never stops other files or removes the index. */ }
+          finally { state.processed++; }
+        }
+      } finally { state.running = false; }
     });
   }
   listExplorerDirectories(folderId: string) { this.database.getFolder(folderId); return this.database.explorer.directories(folderId); }
@@ -208,9 +225,12 @@ export class KnowledgeManager {
   }
   resolveExplorerFile(folderId: string, key: string) {
     return this.enqueue(async () => {
+      if (!this.database.getFolder(folderId).enabled) throw new Error('该目录已暂停索引');
       const file = this.getExplorerFile(folderId, key);
-      const current = await verifyCitationSource({ ...file, locations: file.locations.filter(location => location.sourceFolderId === folderId && location.path === file.path) }, this.listFolders(), { maxBytes: Number.MAX_SAFE_INTEGER });
+      const enabledFolders = this.listFolders().filter(folder => folder.enabled);
+      const current = await verifyCitationSource({ ...file, locations: file.locations.filter(location => location.sourceFolderId === folderId && location.path === file.path) }, enabledFolders, { maxBytes: Number.MAX_SAFE_INTEGER });
       if (current.status !== 'valid') throw new Error(current.reason);
+      if (!this.database.getFolder(folderId).enabled) throw new Error('该目录已暂停索引');
       if (this.getExplorerFile(folderId, key).hash !== file.hash) throw new Error('文件已变化，请重新扫描');
       return current;
     });
