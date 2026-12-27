@@ -80,10 +80,20 @@ export class ProfileStore {
   private row(hash: string, parserVersion: string): Row | undefined {
     return this.db.prepare('SELECT * FROM knowledge_document_profiles WHERE file_hash=? AND parser_version=? AND analysis_version=?').get(hash, parserVersion, ANALYSIS_VERSION) as Row | undefined;
   }
-  find(hash: string, parserVersion: string) { const row = this.row(hash, parserVersion); return row ? record(row) : null; }
+  private toJob(row: Row): AnalysisJob {
+    return { record: record(row), identity: { key: row.provider_key, model: row.model, service: row.service }, attempt: row.attempt_id, stamp: row.source_stamp };
+  }
+  find(hash: string, parserVersion: string, stamp?: string) {
+    const row = this.row(hash, parserVersion);
+    return row && (stamp === undefined || row.source_stamp === stamp) ? record(row) : null;
+  }
+  findJob(hash: string, parserVersion: string): AnalysisJob | null {
+    const row = this.row(hash, parserVersion);
+    return row ? this.toJob(row) : null;
+  }
   job(id: string): AnalysisJob | null {
     const row = this.db.prepare('SELECT * FROM knowledge_document_profiles WHERE id=?').get(id) as Row | undefined;
-    return row ? { record: record(row), identity: { key: row.provider_key, model: row.model, service: row.service }, attempt: row.attempt_id, stamp: row.source_stamp } : null;
+    return row ? this.toJob(row) : null;
   }
   schedule(hash: string, snapshot: AnalysisSnapshot, input: DocumentAnalysisInput, identity: AnalyzerIdentity): AnalysisJob {
     const now = new Date().toISOString();
@@ -155,7 +165,7 @@ export class ProfileStore {
     const where = `FROM knowledge_documents d WHERE d.status='completed' AND d.parser_version=?
       AND EXISTS(SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id JOIN knowledge_folders k ON k.id=l.folder_id
         WHERE f.hash=d.file_hash AND k.enabled=1 AND (?='' OR l.folder_id=?))
-      AND NOT EXISTS(SELECT 1 FROM knowledge_document_profiles p WHERE p.file_hash=d.file_hash AND p.parser_version=d.parser_version AND p.analysis_version=?)`;
+      AND NOT EXISTS(SELECT 1 FROM knowledge_document_profiles p WHERE p.file_hash=d.file_hash AND p.parser_version=d.parser_version AND p.analysis_version=? AND p.source_stamp=(d.attempt_id || ':' || d.updated_at))`;
     const args = [CURRENT_PARSER_VERSION, folderId, folderId, ANALYSIS_VERSION];
     return { total: (this.db.prepare(`SELECT count(*) AS n ${where}`).get(...args) as { n: number }).n,
       hashes: (this.db.prepare(`SELECT d.file_hash ${where} ORDER BY d.created_at,d.file_hash LIMIT ?`).all(...args, limit) as { file_hash: string }[]).map(row => row.file_hash) };

@@ -276,4 +276,210 @@ void test('unique long course title stems reconcile folder aliases locally, with
   assert.equal(view.course.courseId, 'magnetism'); assert(ctx.calls[0].input.knownCourses.includes('星光场与磁性物理'));
   const count = ctx.calls.length; await ctx.manager.listKnowledgeCourses(); assert.equal(ctx.manager.getDocumentProfile(file.hash).course.courseId, 'magnetism'); assert.equal(ctx.calls.length, count);
 }));
+
+async function reparse(ctx, hash) {
+  ctx.sql(db => db.prepare("UPDATE knowledge_documents SET status='failed' WHERE file_hash=?").run(hash));
+  ctx.manager.parseFile(hash);
+  await until(() => ctx.manager.getStatus(hash)?.status === 'completed');
+}
+
+void test('re-parsed document with same parser version invalidates stale profile cache while unchanged stamp still hits cache', () => {
+  const parsedText = new Map();
+  return fixture(async ctx => {
+    ctx.respond(input => input.chunks[0].text.includes('课后作业')
+      ? { result: result(input, { category: 'assignment', confidence: 0.92, title: '第一周线性代数课后作业', hasAssignment: true }), model: 'fixture' }
+      : { result: result(input, { category: 'unknown', confidence: 0.3, title: '模糊文档' }), model: 'fixture' });
+    const { file } = await ctx.add('raw placeholder bytes', 'scan.txt', false);
+    parsedText.set(file.hash, '模糊文本内容');
+    ctx.manager.parseFile(file.hash); await ctx.manager.whenIdle();
+    const view1 = await ctx.analyze(file.hash, false);
+    assert.equal(ctx.calls.length, 1); assert.equal(view1.category, 'unknown');
+    await ctx.analyze(file.hash, false); assert.equal(ctx.calls.length, 1);
+    const beforeDoc = ctx.sql(db => db.prepare('SELECT parser_version,attempt_id,updated_at FROM knowledge_documents WHERE file_hash=?').get(file.hash));
+    const beforeProfile = ctx.sql(db => db.prepare('SELECT attempt_id,source_stamp FROM knowledge_document_profiles WHERE file_hash=?').get(file.hash));
+    assert.equal(beforeProfile.source_stamp, `${beforeDoc.attempt_id}:${beforeDoc.updated_at}`);
+
+    parsedText.set(file.hash, '第一周线性代数课后作业：完成第1-5题');
+    await reparse(ctx, file.hash);
+    const afterDoc = ctx.sql(db => db.prepare('SELECT parser_version,attempt_id,updated_at FROM knowledge_documents WHERE file_hash=?').get(file.hash));
+    assert.equal(afterDoc.parser_version, beforeDoc.parser_version);
+    assert.notEqual(afterDoc.attempt_id, beforeDoc.attempt_id);
+
+    const view2 = await ctx.analyze(file.hash, false);
+    assert.equal(ctx.calls.length, 2);
+    assert(ctx.calls[1].input.chunks[0].text.includes('第一周线性代数课后作业'));
+    assert.equal(view2.analysis.status, 'completed'); assert.equal(view2.category, 'assignment'); assert.equal(view2.analysis.profile.hasAssignment, true);
+    const afterProfile = ctx.sql(db => db.prepare('SELECT attempt_id,source_stamp FROM knowledge_document_profiles WHERE file_hash=?').get(file.hash));
+    assert.notEqual(afterProfile.attempt_id, beforeProfile.attempt_id);
+    assert.equal(afterProfile.source_stamp, `${afterDoc.attempt_id}:${afterDoc.updated_at}`);
+
+    await ctx.analyze(file.hash, false); assert.equal(ctx.calls.length, 2);
+  }, {
+    executeDocument: async file => ({
+      fileHash: file.hash, title: 'Parsed title', parserType: 'txt', status: 'completed', pageCount: 1,
+      pages: [{ pageNumber: 1, text: parsedText.get(file.hash) ?? fs.readFileSync(file.locations[0].path, 'utf8') }],
+    }),
+  });
+});
+
+void test('analyzeUnanalyzed picks up re-parsed documents whose source_stamp changed while skipping unchanged profiles', () => {
+  const parsedText = new Map();
+  return fixture(async ctx => {
+    ctx.respond(input => input.chunks[0].text.includes('课后作业')
+      ? { result: result(input, { category: 'assignment', confidence: 0.9, title: '微积分作业', hasAssignment: true }), model: 'fixture' }
+      : { result: result(input, { category: 'unknown', confidence: 0.3, title: '初版文本' }), model: 'fixture' });
+    const unchanged = (await ctx.add('file A raw', 'unchanged.txt', false)).file;
+    const reparsed = (await ctx.add('file B raw', 'reparsed.txt', false)).file;
+    parsedText.set(unchanged.hash, '普通模糊文本 A');
+    parsedText.set(reparsed.hash, '普通模糊文本 B');
+    ctx.manager.parseFile(unchanged.hash); ctx.manager.parseFile(reparsed.hash); await ctx.manager.whenIdle();
+
+    const first = await ctx.manager.analyzeUnanalyzed(); await ctx.manager.whenIdle();
+    assert.equal(first.queued, 2); assert.equal(first.remaining, 0); assert.equal(ctx.calls.length, 2);
+    const noop = await ctx.manager.analyzeUnanalyzed();
+    assert.equal(noop.queued, 0); assert.equal(noop.remaining, 0); assert.equal(ctx.calls.length, 2);
+
+    parsedText.set(reparsed.hash, '第二周微积分课后作业：完成第1-3题');
+    await reparse(ctx, reparsed.hash);
+
+    const second = await ctx.manager.analyzeUnanalyzed();
+    assert.equal(second.queued, 1); assert.equal(second.remaining, 0); assert.equal(second.skipped, 0);
+    await ctx.manager.whenIdle();
+    assert.equal(ctx.calls.length, 3);
+    assert(ctx.calls[2].input.chunks[0].text.includes('第二周微积分课后作业'));
+    assert.equal(ctx.manager.getDocumentProfile(reparsed.hash).category, 'assignment');
+    assert.equal(ctx.manager.getDocumentProfile(unchanged.hash).category, 'unknown');
+
+    const after = await ctx.manager.analyzeUnanalyzed();
+    assert.equal(after.queued, 0); assert.equal(after.remaining, 0); assert.equal(ctx.calls.length, 3);
+  }, {
+    executeDocument: async file => ({
+      fileHash: file.hash, title: 'Parsed title', parserType: 'txt', status: 'completed', pageCount: 1,
+      pages: [{ pageNumber: 1, text: parsedText.get(file.hash) ?? fs.readFileSync(file.locations[0].path, 'utf8') }],
+    }),
+  });
+});
+
+void test('in-flight processing attempt with stale stamp cannot overwrite or fail a newly re-scheduled job', () => {
+  const parsedText = new Map();
+  return fixture(async ctx => {
+    const { file } = await ctx.add('inflight raw', 'inflight.txt', false);
+    parsedText.set(file.hash, '旧解析内容');
+    ctx.manager.parseFile(file.hash); await ctx.manager.whenIdle();
+
+    let release1 = null;
+    ctx.respond(input => {
+      if (ctx.calls.length === 1) {
+        return new Promise(resolve => { release1 = () => resolve({ result: result(input, { category: 'unknown', title: '旧结果' }), model: 'fixture' }); });
+      }
+      return { result: result(input, { category: 'assignment', title: '新结果', hasAssignment: true }), model: 'fixture' };
+    });
+
+    await ctx.manager.analyzeFile(file.hash, false);
+    await until(() => !!release1);
+    const inFlight = ctx.sql(db => db.prepare('SELECT status,attempt_id,source_stamp FROM knowledge_document_profiles WHERE file_hash=?').get(file.hash));
+    assert.equal(inFlight.status, 'processing');
+
+    parsedText.set(file.hash, '新解析作业内容：完成第1-5题');
+    await reparse(ctx, file.hash);
+    const scheduled = await ctx.manager.analyzeFile(file.hash, false);
+    assert.equal(scheduled.status, 'pending');
+    const queuedRow = ctx.sql(db => db.prepare('SELECT status,attempt_id,source_stamp FROM knowledge_document_profiles WHERE file_hash=?').get(file.hash));
+    assert.equal(queuedRow.status, 'pending');
+    assert.notEqual(queuedRow.attempt_id, inFlight.attempt_id);
+    assert.notEqual(queuedRow.source_stamp, inFlight.source_stamp);
+
+    const deduped = await ctx.manager.analyzeFile(file.hash, false);
+    assert.equal(deduped.status, 'pending');
+    assert.equal(ctx.sql(db => db.prepare('SELECT attempt_id FROM knowledge_document_profiles WHERE file_hash=?').get(file.hash)).attempt_id, queuedRow.attempt_id);
+
+    release1();
+    await ctx.manager.whenIdle();
+    assert.equal(ctx.calls.length, 2);
+    assert(ctx.calls[1].input.chunks[0].text.includes('新解析作业内容'));
+    const view1 = ctx.manager.getDocumentProfile(file.hash);
+    assert.equal(view1.analysis.status, 'completed'); assert.equal(view1.category, 'assignment'); assert.equal(view1.analysis.profile.title, '新结果');
+
+    let reject3 = null;
+    ctx.respond(input => {
+      if (ctx.calls.length === 3) {
+        return new Promise((_, reject) => { reject3 = () => reject(new Error('stale network failure')); });
+      }
+      return { result: result(input, { category: 'solution', title: '答案结果', hasSolution: true }), model: 'fixture' };
+    });
+    parsedText.set(file.hash, '第三版内容');
+    await reparse(ctx, file.hash);
+    await ctx.manager.analyzeFile(file.hash, false);
+    await until(() => !!reject3);
+
+    parsedText.set(file.hash, '第四版参考答案内容');
+    await reparse(ctx, file.hash);
+    const scheduled2 = await ctx.manager.analyzeFile(file.hash, false);
+    assert.equal(scheduled2.status, 'pending');
+
+    reject3();
+    await ctx.manager.whenIdle();
+    assert.equal(ctx.calls.length, 4);
+    assert(ctx.calls[3].input.chunks[0].text.includes('第四版参考答案内容'));
+    const view2 = ctx.manager.getDocumentProfile(file.hash);
+    assert.equal(view2.analysis.status, 'completed'); assert.equal(view2.category, 'solution'); assert.equal(view2.analysis.profile.title, '答案结果');
+  }, {
+    executeDocument: async file => ({
+      fileHash: file.hash, title: 'Parsed title', parserType: 'txt', status: 'completed', pageCount: 1,
+      pages: [{ pageNumber: 1, text: parsedText.get(file.hash) ?? fs.readFileSync(file.locations[0].path, 'utf8') }],
+    }),
+  });
+});
+
+void test('queue capacity allows in-place re-schedule of already-pending stale job while enforcing QUEUE_FULL for non-pending stale rows', () => {
+  const parsedText = new Map();
+  return fixture(async ctx => {
+    fs.writeFileSync(path.join(ctx.source, 'cached.txt'), 'cached fixture');
+    fs.writeFileSync(path.join(ctx.source, 'completed-stale.txt'), 'completed stale fixture');
+    fs.writeFileSync(path.join(ctx.source, 'blocker.txt'), 'blocker fixture');
+    for (let i = 0; i < 64; i++) fs.writeFileSync(path.join(ctx.source, `q-${i}.txt`), `queued fixture ${i}`);
+    const folder = await ctx.manager.addFolder(ctx.source); await ctx.manager.scanFolder(folder.id);
+    const byName = new Map(ctx.manager.listFiles({ limit: 100 }).files.map(file => [file.filename, file]));
+    for (const file of byName.values()) ctx.manager.parseFile(file.hash);
+    await ctx.manager.whenIdle();
+
+    const cached = byName.get('cached.txt');
+    const completedStale = byName.get('completed-stale.txt');
+    const blocker = byName.get('blocker.txt');
+    const queued = Array.from({ length: 64 }, (_, i) => byName.get(`q-${i}.txt`));
+
+    await ctx.analyze(cached.hash, false);
+    await ctx.analyze(completedStale.hash, false);
+    assert.equal(ctx.calls.length, 2);
+
+    ctx.respond(() => new Promise(() => {}));
+    await ctx.manager.analyzeFile(blocker.hash, false);
+    await until(() => ctx.calls.length === 3);
+    await Promise.all(queued.map(file => ctx.manager.analyzeFile(file.hash, false)));
+
+    assert.equal((await ctx.manager.analyzeFile(cached.hash, false)).status, 'completed');
+
+    parsedText.set(completedStale.hash, 'completed stale reparsed');
+    await reparse(ctx, completedStale.hash);
+    await assert.rejects(ctx.manager.analyzeFile(completedStale.hash, false), /队列已满/);
+
+    parsedText.set(blocker.hash, 'blocker reparsed');
+    await reparse(ctx, blocker.hash);
+    await assert.rejects(ctx.manager.analyzeFile(blocker.hash, false), /队列已满/);
+
+    const beforePending = ctx.sql(db => db.prepare('SELECT attempt_id,source_stamp FROM knowledge_document_profiles WHERE file_hash=?').get(queued[0].hash));
+    parsedText.set(queued[0].hash, 'queued zero reparsed');
+    await reparse(ctx, queued[0].hash);
+    const updatedPending = await ctx.manager.analyzeFile(queued[0].hash, false);
+    assert.equal(updatedPending.status, 'pending');
+    const afterPending = ctx.sql(db => db.prepare('SELECT attempt_id,source_stamp FROM knowledge_document_profiles WHERE file_hash=?').get(queued[0].hash));
+    assert.notEqual(afterPending.attempt_id, beforePending.attempt_id);
+    assert.notEqual(afterPending.source_stamp, beforePending.source_stamp);
+  }, {
+    executeDocument: async file => ({
+      fileHash: file.hash, title: 'Parsed title', parserType: 'txt', status: 'completed', pageCount: 1,
+      pages: [{ pageNumber: 1, text: parsedText.get(file.hash) ?? fs.readFileSync(file.locations[0].path, 'utf8') }],
+    }),
+  });
+});
 })().catch(error => { console.error(error); process.exitCode = 1; });
