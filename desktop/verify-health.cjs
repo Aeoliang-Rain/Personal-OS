@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { load } = require('../tooling/module-dev/load-test-module.cjs');
-const h = load(path.resolve(__dirname,'../modules/fitness/health.ts')), coach = load(path.resolve(__dirname,'../modules/fitness/training-coach.ts'));
+const h = load(path.resolve(__dirname,'../modules/fitness/health.ts')), coach = load(path.resolve(__dirname,'../modules/fitness/training-coach.ts')), records = load(path.resolve(__dirname,'../modules/fitness/workout-records.ts'));
+const { assertFitnessWrite } = require('../modules/fitness/main.cjs');
 const date = '2026-09-09', now = new Date(`${date}T08:00:00+08:00`);
 const entry = { ...h.exercise('卧推'), targetSets: 3, targetWeight: 60, sets: [10, 10, 10].map((reps) => ({ reps, weight: 60, rpe: 8 })) };
 const workout = { id: 'w1', date: '2026-09-08', title: '上肢', workoutType: '上肢', startTime: '18:00', duration: 45, completed: true, status: 'completed', exercises: '旧描述保留', exerciseEntries: [entry] };
@@ -61,6 +62,18 @@ assert.equal(invalidRecovery.preferences.preferredTime, '18:00');
 const linked = h.reconcileWorkouts([{ ...high, scheduleEventId: 'e' }], [{ id: 'e', title: '健身 · 新训练', date, startTime: '19:00', endTime: '19:30', completed: true }])[0];
 assert.equal(linked.duration, 30); assert.equal(linked.status, 'planned', 'calendar completion cannot create an actual workout');
 assert.equal(h.reconcileWorkouts([linked], [])[0].scheduleEventId, undefined);
+const actualBase = { ...workout, id: 'w-record', date: '2024-02-29', startTime: '08:00', duration: 60, recordKind: 'actual', status: 'completed', completed: true, actualDuration: 360 };
+assert.equal(records.saveWorkoutRecord([], actualBase, now)[0].actualDuration, 360);
+assert.equal(records.saveWorkoutRecord([], { ...actualBase, actualDuration: 1 }, now)[0].actualDuration, 1);
+for (const badDate of ['0000-01-01', '2026-02-29', '2026-02-31', '2026-04-31', '2026-99-99']) {
+  assert.throws(() => records.saveWorkoutRecord([], { ...actualBase, date: badDate }, now));
+  assert.throws(() => assertFitnessWrite({ workouts: [{ ...actualBase, date: badDate }] }, {}), /训练日期、时间或时长无效/);
+}
+for (const badActual of [0, 0.5, 30.5, 361, 999999, Number.NaN, Number.POSITIVE_INFINITY]) {
+  assert.throws(() => records.saveWorkoutRecord([], { ...actualBase, actualDuration: badActual }, now));
+}
+assert.throws(() => assertFitnessWrite({ workouts: [{ ...actualBase, actualDuration: 999999 }] }, {}), /请核对训练实绩/);
+assert.doesNotThrow(() => assertFitnessWrite({ workouts: [actualBase] }, {}));
 assert.equal(coach.localTrainingLog('卧推60公斤三组，8、8、7，最后一组RPE 9')[0].sets[2].rpe, 9);
 assert.equal(coach.localTrainingLog('今天深蹲80kg 5×5，都完成了，大概RPE8')[0].sets.length, 5);
 assert.throws(() => coach.localTrainingLog('深蹲80kg 99999999×5'));
