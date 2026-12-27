@@ -24,6 +24,7 @@ import type { AssignmentTaskActions } from '../contracts/tasks/assignment-task-t
 import { KnowledgeFileIcon, KnowledgeCategoryIcon } from './knowledge-icons';
 import { KnowledgeFolderTree } from './KnowledgeFolderTree';
 import { KnowledgeReviewEditor, KnowledgeReviewPanel } from './KnowledgeReview';
+import { KnowledgeLibraryAudit } from './KnowledgeLibraryAudit';
 
 const statusLabels = {
   ready: '已就绪',
@@ -840,6 +841,7 @@ export function KnowledgeExplorer({
           <KnowledgeSearch api={api} folders={folders} revision={revision} />
         )}
       </details>
+      <KnowledgeLibraryAudit api={api} revision={revision} />
     </section>
   );
 }

@@ -8,3 +8,4 @@ export type * from './contracts/managed';
 export type * from './contracts/retrieval';
 export type * from './contracts/explorer/explorer-types';
 export * from './material-browser';
+export * from './library-audit';
