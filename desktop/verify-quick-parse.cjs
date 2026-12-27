@@ -3,9 +3,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const assert = require('node:assert/strict');
+const { interval } = require('./calendar-domain.mjs');
 const scope = { exports: {} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../modules/calendar/quick-parse.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, scope);
 const parseQuickEvent = scope.exports.parseQuickEvent;
+const parseQuickDuration = scope.exports.parseQuickDuration;
 const today = '2026-09-20'; // 周日
 
 // 用户核心场景：相对日期 + 时段 + 中文钟点 + 标题。
@@ -106,6 +108,105 @@ assert.equal(eveningRange.endTime, '21:00');
 // 非法完整日期返回可展示错误，不得抛出 RangeError。
 const invalidDate = parseQuickEvent('2026年13月1日开会', '2026-09-22');
 assert.match(invalidDate.error, /日期无效/);
+
+// 1. 复合时长“X小时Y分钟”在 parseQuickDuration 与 parseQuickEvent 中整体识别，冲突时长仍报错。
+assert.equal(parseQuickDuration('1小时30分钟'), 90);
+assert.equal(parseQuickDuration('2小时15分钟'), 135);
+assert.equal(parseQuickDuration('一小时三十分钟'), 90);
+assert.equal(parseQuickDuration('两小时零五分钟'), 125);
+assert.equal(parseQuickDuration('1个小时20分'), 80);
+assert.throws(() => parseQuickDuration('1小时或者30分钟'), /多个预计时长/);
+assert.throws(() => parseQuickDuration('1小时30分钟或者2小时'), /多个预计时长/);
+assert.throws(() => parseQuickDuration('1.5小时30分钟'), /多个预计时长/);
+assert.throws(() => parseQuickDuration('1小时90分钟'), /多个预计时长/);
+assert.throws(() => parseQuickDuration('-1小时30分钟'), /预计需要多久/);
+const compoundEvent = parseQuickEvent('明天下午3点写作业1小时30分钟', today);
+assert.equal(compoundEvent.date, '2026-09-21');
+assert.equal(compoundEvent.startTime, '15:00');
+assert.equal(compoundEvent.endTime, '16:30');
+assert.equal(compoundEvent.title, '写作业');
+assert.equal(compoundEvent.matched.duration, '1小时30分钟');
+const compoundCnEvent = parseQuickEvent('明天下午3点写作业一小时三十分钟', today);
+assert.equal(compoundCnEvent.startTime, '15:00');
+assert.equal(compoundCnEvent.endTime, '16:30');
+assert.equal(compoundCnEvent.title, '写作业');
+const adverbEvent = parseQuickEvent('明天下午3点复习1小时十分重要', today);
+assert.equal(adverbEvent.startTime, '15:00');
+assert.equal(adverbEvent.endTime, '16:00');
+assert.equal(adverbEvent.title, '复习 十分重要');
+
+// 2. 23:59 开始且跨午夜的事件不得产出零时长 23:59–23:59，应产出次日零点 00:00 并通过 interval() 校验。
+const lateNight = parseQuickEvent('明天23:59交作业', today);
+assert.equal(lateNight.date, '2026-09-21');
+assert.equal(lateNight.startTime, '23:59');
+assert.equal(lateNight.endTime, '00:00');
+assert.equal(lateNight.title, '交作业');
+const lateSlot = interval(lateNight);
+assert.equal(lateSlot.endDate, '2026-09-22');
+assert(lateSlot.end > lateSlot.start);
+const lateNightCn = parseQuickEvent('明天晚上11点59分交作业', today);
+assert.equal(lateNightCn.startTime, '23:59');
+assert.equal(lateNightCn.endTime, '00:00');
+assert(interval(lateNightCn).end > interval(lateNightCn).start);
+
+// 3. “中午”时段后接 24 小时制结束钟点（13..23）不得丢弃结束时间或泄漏进标题。
+const noon24 = parseQuickEvent('明天中午12点到14点开会', today);
+assert.equal(noon24.date, '2026-09-21');
+assert.equal(noon24.startTime, '12:00');
+assert.equal(noon24.endTime, '14:00');
+assert.equal(noon24.title, '开会');
+assert(interval(noon24).end > interval(noon24).start);
+const noonHalf = parseQuickEvent('明天中午11点半到13点半午休', today);
+assert.equal(noonHalf.startTime, '11:30');
+assert.equal(noonHalf.endTime, '13:30');
+assert.equal(noonHalf.title, '午休');
+const noon12h = parseQuickEvent('明天中午12点到2点开会', today);
+assert.equal(noon12h.startTime, '12:00');
+assert.equal(noon12h.endTime, '14:00');
+assert.equal(noon12h.title, '开会');
+const noon11 = parseQuickEvent('明天中午11点到12点吃饭', today);
+assert.equal(noon11.startTime, '11:00');
+assert.equal(noon11.endTime, '12:00');
+assert.equal(noon11.title, '吃饭');
+
+// 4. 跨午间未写结束时段时自动顺延至下午；真正倒挂或相等的区间返回可展示错误，零点 00:00 仍作为有效次日午夜。
+const crossNoon = parseQuickEvent('明天上午10点到2点开会', today);
+assert.equal(crossNoon.date, '2026-09-21');
+assert.equal(crossNoon.startTime, '10:00');
+assert.equal(crossNoon.endTime, '14:00');
+assert.equal(crossNoon.title, '开会');
+assert(interval(crossNoon).end > interval(crossNoon).start);
+const crossNoonHalf = parseQuickEvent('明天上午10点半到两点半开会', today);
+assert.equal(crossNoonHalf.startTime, '10:30');
+assert.equal(crossNoonHalf.endTime, '14:30');
+assert.equal(crossNoonHalf.title, '开会');
+const crossNoonBare = parseQuickEvent('明天10点到2点开会', today);
+assert.equal(crossNoonBare.startTime, '10:00');
+assert.equal(crossNoonBare.endTime, '14:00');
+assert.equal(crossNoonBare.title, '开会');
+const toMidnight = parseQuickEvent('明天晚上8点到12点复习', today);
+assert.equal(toMidnight.startTime, '20:00');
+assert.equal(toMidnight.endTime, '00:00');
+assert.equal(interval(toMidnight).endDate, '2026-09-22');
+const toZeroZero = parseQuickEvent('明天晚上8点到00:00复习', today);
+assert.equal(toZeroZero.startTime, '20:00');
+assert.equal(toZeroZero.endTime, '00:00');
+assert.equal(interval(toZeroZero).endDate, '2026-09-22');
+for (const badRange of [
+  '明天下午5点到3点开会',
+  '明天下午3点到上午10点开会',
+  '明天15:00到13:00开会',
+  '明天15:00到09:00开会',
+  '明天09:00到08:00开会',
+  '明天上午10点半到10点开会',
+  '明天上午10点到10点开会',
+  '明天中午12点到11点开会',
+  '明天0点到0点开会',
+  '明天23点到1点开会',
+]) {
+  const inverted = parseQuickEvent(badRange, today);
+  assert.match(inverted?.error ?? '', /结束时间需要晚于开始时间/, badRange);
+}
 
 // 界面接线：解析器已接入“安排一段时间”表单。
 const source = fs.readFileSync(path.join(__dirname, '../app/page.tsx'), 'utf8');

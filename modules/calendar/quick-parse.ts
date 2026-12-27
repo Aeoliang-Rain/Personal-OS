@@ -146,9 +146,9 @@ const clockSource = `(${periodText})?\\s*(${numeralText})\\s*(?:点|时|[:：])\
 
 function adjustHour(period: string | undefined, hour: number): number | null {
   if (hour > 23) return null;
-  if (!period || /凌晨|早上|早晨|上午/.test(period)) return hour;
-  if (period === '中午') return hour === 11 || hour === 12 ? hour : hour <= 11 ? hour + 12 : null;
-  if (/下午|傍晚/.test(period)) return hour === 12 ? 12 : hour <= 11 ? hour + 12 : hour;
+  if (hour === 0 || !period || /凌晨|早上|早晨|上午/.test(period)) return hour;
+  if (period === '中午') return hour <= 10 ? hour + 12 : hour;
+  if (/下午|傍晚/.test(period)) return hour <= 11 ? hour + 12 : hour;
   // 晚上：晚上十二点按当天 00:00 理解。
   if (hour === 12) return 0;
   return hour <= 11 ? hour + 12 : hour;
@@ -164,7 +164,7 @@ function parseMinute(raw: string | undefined): number | null {
   return value !== null && value >= 0 && value <= 59 ? value : null;
 }
 
-type TimeTake = { rest: string; time?: string; token?: string; period?: string };
+type TimeTake = { rest: string; time?: string; token?: string; period?: string; error?: string };
 
 function takeTime(text: string, fallbackPeriod?: string): TimeTake {
   const match = text.match(new RegExp(clockSource));
@@ -177,14 +177,38 @@ function takeTime(text: string, fallbackPeriod?: string): TimeTake {
 }
 
 // 结束时间：“下午三点到五点”里的“到五点”；结尾未写时段时沿用开始时间的时段。
-function takeEndTime(text: string, inheritPeriod: string | undefined): TimeTake {
+// 若开始在 12 小时制范围内且结尾无显式时段、非补零 24 小时写法且小时小于开始小时（如“上午10点到2点”），
+// 自动顺延 12 小时至下午；若仍不晚于开始时间且非次日零点 00:00，则返回可展示错误。
+function takeEndTime(text: string, inheritPeriod: string | undefined, startTime: string): TimeTake {
   const match = text.match(new RegExp(`(?:到|至|~|～|—|–)\\s*${clockSource}`));
   if (!match || match.index === undefined) return { rest: text };
+  const explicitPeriod = match[1];
   const hourRaw = cnNumber(match[2] ?? '');
   const minute = parseMinute(match[3]);
-  const hour = hourRaw === null || minute === null ? null : adjustHour(match[1] ?? inheritPeriod, hourRaw);
+  let hour = hourRaw === null || minute === null ? null : adjustHour(explicitPeriod ?? inheritPeriod, hourRaw);
   if (hour === null || minute === null) return { rest: text };
-  return { rest: cut(text, match.index, match[0].length), time: `${pad(hour)}:${pad(minute)}` };
+  const startHour = Number(startTime.slice(0, 2));
+  const startTotal = startHour * 60 + Number(startTime.slice(3, 5));
+  const explicit24h = /^0\d$/.test(match[2] ?? '');
+  if (
+    !explicitPeriod &&
+    !explicit24h &&
+    startHour <= 12 &&
+    (!inheritPeriod || /早上|早晨|上午/.test(inheritPeriod)) &&
+    hour >= 1 &&
+    hour <= 11 &&
+    hour < startHour &&
+    hour + 12 > startHour
+  ) {
+    hour += 12;
+  }
+  const time = `${pad(hour)}:${pad(minute)}`;
+  const endTotal = hour * 60 + minute;
+  const validMidnight = time === '00:00' && startTime !== '00:00';
+  if (endTotal <= startTotal && !validMidnight) {
+    return { rest: text, token: match[0].trim(), error: '结束时间需要晚于开始时间' };
+  }
+  return { rest: cut(text, match.index, match[0].length), time, token: match[0].trim() };
 }
 
 type DurationTake = { rest: string; minutes?: number; token?: string };
@@ -196,8 +220,19 @@ function numeric(text: string | undefined): number | null {
 }
 
 function takeDuration(text: string): DurationTake {
+  // 复合时长：1小时30分钟 / 2小时15分钟 / 一小时三十分钟 / 两小时零五分。
+  let match = text.match(/(?<![\d.])(\d+|[一二两三四五六七八九十]{1,3})\s*个?\s*(?:小时|钟头)\s*(?:零)?\s*(\d+|[一二两三四五六七八九十]{1,3})\s*分钟?/);
+  if (match && match.index !== undefined) {
+    const hours = numeric(match[1]);
+    const mins = numeric(match[2]);
+    const nextChar = text[match.index + match[0].length] ?? '';
+    const isAdverbShifen = match[2] === '十' && !match[0].endsWith('钟') && /[\u4e00-\u9fff]/.test(nextChar);
+    if (!isAdverbShifen && hours !== null && hours > 0 && mins !== null && mins >= 1 && mins <= 59) {
+      return { rest: cut(text, match.index, match[0].length), minutes: hours * 60 + mins, token: match[0].trim() };
+    }
+  }
   // 一个半小时 = 90 分钟这类写法优先。
-  let match = text.match(/(\d+(?:\.\d+)?|[一二两三四五六七八九十]{1,3})个半\s*(?:小时|钟头)/);
+  match = text.match(/(\d+(?:\.\d+)?|[一二两三四五六七八九十]{1,3})个半\s*(?:小时|钟头)/);
   if (match && match.index !== undefined) {
     const value = numeric(match[1]);
     if (value !== null && value > 0) return { rest: cut(text, match.index, match[0].length), minutes: Math.round(value * 60 + 30), token: match[0].trim() };
@@ -246,7 +281,16 @@ export function parseQuickEvent(input: string, todayIso: string): QuickParseResu
   if (timePart.time) {
     result.startTime = timePart.time;
     result.matched.time = timePart.token;
-    const endPart = takeEndTime(rest, timePart.period);
+    const endPart = takeEndTime(rest, timePart.period, timePart.time);
+    if (endPart.error) {
+      return {
+        error: endPart.error,
+        matched: {
+          ...(result.matched.date ? { date: result.matched.date } : {}),
+          time: `${timePart.token ?? ''}${endPart.token ?? ''}`.trim() || timePart.token,
+        },
+      };
+    }
     rest = endPart.rest;
     if (endPart.time) result.endTime = endPart.time;
   } else if (datePart.evening) {
@@ -261,7 +305,7 @@ export function parseQuickEvent(input: string, todayIso: string): QuickParseResu
 
   if (result.startTime && !result.endTime) {
     const end = Number(result.startTime.slice(0, 2)) * 60 + Number(result.startTime.slice(3, 5)) + (duration ?? DEFAULT_EVENT_DURATION_MINUTES);
-    result.endTime = end >= 1440 ? '23:59' : `${pad(Math.floor(end / 60))}:${pad(end % 60)}`;
+    result.endTime = end >= 1440 ? (result.startTime === '23:59' ? '00:00' : '23:59') : `${pad(Math.floor(end / 60))}:${pad(end % 60)}`;
   }
 
   const title = cleanTitle(rest);
