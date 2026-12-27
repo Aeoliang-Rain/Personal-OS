@@ -1,12 +1,22 @@
 import type { SuggestionPolicy } from '../types';
-import { validateCreateSuggestion } from '../suggestion-validation';
+import { encodeTaskRiskId, validateCreateSuggestion } from '../suggestion-validation';
 import { checkTaskRiskPolicy, TASK_RISK_WINDOW_HOURS } from './task-risk-policy';
 import { normalizeTaskRiskTimestamp, validateTaskRiskContext } from './task-risk-validation';
 import { TaskRiskError } from './types';
 import type { TaskRiskCandidate, TaskRiskDetectionResult, TaskRiskExcludedReason } from './types';
 
+function stripControlChars(value: string): string {
+  let cleaned = '';
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code >= 9 && code <= 13) cleaned += ' ';
+    else if (code > 31 && code !== 127) cleaned += character;
+  }
+  return cleaned;
+}
 function displayTitle(value: string): string {
-  const plain = value.replace(/\s+/g, ' ').trim();
+  const plain = stripControlChars(value).replace(/\s+/g, ' ').trim();
+  if (!plain) return '未命名任务';
   let title = '';
   for (const character of plain) { if (title.length + character.length > 80) break; title += character; }
   return title.length < plain.length ? `${title}…` : title;
@@ -32,7 +42,7 @@ export function detectTaskRisks(context: unknown, options: Readonly<{ policy: Su
       const candidate = validateCreateSuggestion({ type: 'task_risk', taskId: task.id, title: `待核对：${displayTitle(task.title)}`,
         description: `任务将在 ${localDeadline}（北京时间）截止，目前未发现关联日程。可以查看任务并决定是否安排时间。`,
         priority: 'attention', deadline, dedupeKey: `task-risk:${task.id}:${deadline}`,
-        topicKey: `task-risk:${encodeURIComponent(task.id)}`, episodeKey: deadline, expiresAt: deadline,
+        topicKey: `task-risk:${encodeTaskRiskId(task.id)}`, episodeKey: deadline, expiresAt: deadline,
         taskRiskBasis: { ...checked.basis, taskRevision: task.revision } }) as TaskRiskCandidate;
       suggestions.push(candidate);
     }

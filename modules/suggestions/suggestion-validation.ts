@@ -123,12 +123,15 @@ function dailyPlanningDetails(data: Record<string, unknown>): Partial<DailyPlann
       calendarRevision: basis.calendarRevision as number, unfinishedTaskCount: basis.unfinishedTaskCount as number | null,
       todayEventCount: basis.todayEventCount as number | null, nearDeadlineTaskCount: basis.nearDeadlineTaskCount as number | null }) };
 }
+export function encodeTaskRiskId(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*~]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
 function taskRiskDetails(data: Record<string, unknown>): Partial<TaskRiskSuggestionDetails> {
   if (!riskFields.some(name => Object.hasOwn(data, name))) return {};
   if (data.type !== 'task_risk' || riskFields.some(name => !Object.hasOwn(data, name))) invalid('任务风险依据必须完整且类型一致');
   const taskId = text(data.taskId, 100), deadline = validateSuggestionTimestamp(data.deadline);
   let encodedId: string;
-  try { encodedId = encodeURIComponent(taskId); } catch { return invalid('任务 ID 编码无效'); }
+  try { encodedId = encodeTaskRiskId(taskId); } catch { return invalid('任务 ID 编码无效'); }
   if (taskId.trim() !== taskId || data.topicKey !== `task-risk:${encodedId}` || data.episodeKey !== deadline
     || data.dedupeKey !== `task-risk:${taskId}:${deadline}` || data.expiresAt !== deadline) invalid('任务风险身份、去重键或截止不一致');
   if (data.priority !== 'attention' && data.priority !== 'information') invalid('任务风险优先级无效');

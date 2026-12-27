@@ -137,6 +137,66 @@ test('display text is bounded without losing identity; keys safely support encod
   assert.ok(value.title.length <= 120); assert.equal(value.taskId, '任务:123');
   assert.equal(value.dedupeKey, `task-risk:任务:123:${deadline}`); assert.match(value.topicKey, /%/);
 });
+test('RFC 3986 sub-delim task IDs encode into valid topicKeys without aborting sibling tasks', () => {
+  const result = detect(context([task({ id: 'normal_1' }), task({ id: 'task(1)' }), task({ id: "a!b'c*d~e" })]));
+  assert.equal(result.status, 'ready');
+  assert.equal(result.suggestions.length, 3);
+  const byId = new Map(result.suggestions.map(item => [item.taskId, item]));
+  assert.equal(byId.get('normal_1').topicKey, 'task-risk:normal_1');
+  assert.equal(byId.get('normal_1').dedupeKey, `task-risk:normal_1:${deadline}`);
+  assert.equal(byId.get('task(1)').topicKey, 'task-risk:task%281%29');
+  assert.equal(byId.get('task(1)').dedupeKey, `task-risk:task(1):${deadline}`);
+  assert.equal(byId.get("a!b'c*d~e").topicKey, 'task-risk:a%21b%27c%2Ad%7Ee');
+  assert.equal(byId.get("a!b'c*d~e").dedupeKey, `task-risk:a!b'c*d~e:${deadline}`);
+  const exactLimit = candidate(context([task({ id: '('.repeat(50) })]));
+  assert.equal(exactLimit.topicKey.length, 160);
+  assert.equal(detect(context([task({ id: '('.repeat(51) })])).status, 'invalid_input');
+});
+test('control characters in task titles are sanitized without aborting sibling tasks', () => {
+  const result = detect(context([
+    task({ id: 't_normal', title: '正常任务' }),
+    task({ id: 't_bel', title: '带控制符\u0007标题' }),
+    task({ id: 't_ansi', title: '作业\u001b[31m重要' }),
+    task({ id: 't_del', title: '复习\u007f提纲' }),
+    task({ id: 't_vtff', title: '分节\u000b标题\u000c说明' }),
+    task({ id: 't_multiline', title: '第一行\n第二行' }),
+    task({ id: 't_only_ctrl', title: '\u0007\u001b\u007f' }),
+    task({ id: 't_only_ctrl_ws', title: ' \u0007\u000b\u000c\u007f ' }),
+  ]));
+  assert.equal(result.status, 'ready');
+  assert.equal(result.suggestions.length, 8);
+  const byId = new Map(result.suggestions.map(item => [item.taskId, item]));
+  assert.equal(byId.get('t_normal').title, '待核对：正常任务');
+  assert.equal(byId.get('t_bel').title, '待核对：带控制符标题');
+  assert.equal(byId.get('t_ansi').title, '待核对：作业[31m重要');
+  assert.equal(byId.get('t_del').title, '待核对：复习提纲');
+  assert.equal(byId.get('t_vtff').title, '待核对：分节 标题 说明');
+  assert.equal(byId.get('t_multiline').title, '待核对：第一行 第二行');
+  assert.equal(byId.get('t_only_ctrl').title, '待核对：未命名任务');
+  assert.equal(byId.get('t_only_ctrl_ws').title, '待核对：未命名任务');
+});
+test('RFC 3986 sub-delim task IDs and sanitized titles round-trip through SQLite and durable dedupe', () => fixture(async ({ personal, service, options, directory }) => {
+  enabled(service);
+  const inputContext = context([
+    task({ id: 'normal_1', title: '正常任务' }),
+    task({ id: 'task(1)', title: '带控制符\u0007标题' }),
+    task({ id: "a!b'c*d~e", title: '\u0007\u001b\u007f' }),
+  ]);
+  const created = generateTaskRiskSuggestions(inputContext, service, now);
+  assert.equal(created.status, 'completed');
+  assert.equal(created.created.length, 3);
+  const sample = candidate(context([task({ id: 'task(1)' })]));
+  assert.throws(() => service.createSuggestion({ ...sample, topicKey: 'task-risk:task(1)' }, confirmed(service)), errorCode('INVALID_INPUT'));
+  const before = service.getSnapshot();
+  personal.close(); await personal.open(path.join(directory, 'absent-legacy.json'), {});
+  const reopened = core.createSuggestionService(core.createSqliteSuggestionStore(personal.db), options);
+  assert.deepEqual(reopened.getSnapshot(), before);
+  const rerun = generateTaskRiskSuggestions(inputContext, reopened, now);
+  assert.equal(rerun.status, 'completed');
+  assert.equal(rerun.created.length, 0);
+  assert.equal(rerun.suppressed.length, 3);
+  assert.ok(rerun.suppressed.every(item => item.reason === 'duplicate'));
+}));
 test('priority remains a fixed factual label and ordering is deterministic', () => {
   const value = context([task({ id: 'b' }), task({ id: 'a' }), task({ id: 'c', dueAt: '2030-01-02T01:00:00.000Z' })]);
   const result = detect(value); assert.deepEqual(result.suggestions.map(item => item.taskId), ['c', 'a', 'b']);

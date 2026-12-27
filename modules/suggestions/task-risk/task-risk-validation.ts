@@ -1,4 +1,4 @@
-import { validateSuggestionTimestamp } from '../suggestion-validation';
+import { encodeTaskRiskId, validateSuggestionTimestamp } from '../suggestion-validation';
 import { TASK_RISK_MAX_CONTEXT_AGE_MINUTES, TASK_RISK_MAX_TASKS } from './task-risk-policy';
 import { TaskRiskError } from './types';
 import type { ValidatedTaskRiskContext, ValidatedTaskRiskTask } from './types';
@@ -15,7 +15,7 @@ function object(value: unknown, allowed: readonly string[]): Record<string, unkn
 }
 function identifier(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.trim() !== value || value.length > 100) invalid('Task 或关联 ID 无效');
-  try { if (`task-risk:${encodeURIComponent(value)}`.length > 160) invalid('Task ID 超过去重键范围'); }
+  try { if (`task-risk:${encodeTaskRiskId(value)}`.length > 160) invalid('Task ID 超过去重键范围'); }
   catch { invalid('Task ID 编码无效'); }
   return value;
 }
