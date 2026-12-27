@@ -48,10 +48,14 @@ async function readSource(file: ParserFile): Promise<{ data: Uint8Array; extensi
   throw new DocumentParserError('SOURCE_UNAVAILABLE', '已索引文件的位置暂不可读取，请检查目录或重新扫描');
 }
 
+function stripNul(value: string): string {
+  return value.replaceAll('\0', '');
+}
+
 export async function parseDocument(file: ParserFile, options: ParserOptions = {}): Promise<DocumentContent> {
   const source = await readSource(file);
   const type = parserType(source.extension);
-  const fallbackTitle = file.filename.replace(/\.[^.]+$/, '').slice(0, 1000);
+  const fallbackTitle = stripNul(file.filename.replace(/\.[^.]+$/, '').slice(0, 1000));
   let parsed;
   switch (type) {
     case 'pdf': parsed = await parsePdf(source.data, fallbackTitle, options); break;
@@ -66,7 +70,10 @@ export async function parseDocument(file: ParserFile, options: ParserOptions = {
       parsed = { title: fallbackTitle, pages: [{ pageNumber: 1, text }], language: null };
     }
   }
-  const content: DocumentContent = { fileHash: file.hash, title: parsed.title, parserType: type, status: 'completed', pageCount: parsed.pages.length, pages: parsed.pages };
+  const cleanedTitle = stripNul(parsed.title);
+  const title = (cleanedTitle === parsed.title ? cleanedTitle : cleanedTitle.trim()) || fallbackTitle;
+  const pages = parsed.pages.map(page => ({ ...page, text: stripNul(page.text) }));
+  const content: DocumentContent = { fileHash: file.hash, title, parserType: type, status: 'completed', pageCount: pages.length, pages };
   validateDocument(content, file.hash);
   return content;
 }

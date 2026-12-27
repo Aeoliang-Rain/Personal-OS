@@ -222,4 +222,31 @@ void test('Worker crash is isolated and the next session can search existing pag
   await ctx.manager.close(); ctx.options.searchWorkerPath = worker; await ctx.restart(); await assert.rejects(ctx.search('半导体'), /进程/);
   await ctx.manager.close(); ctx.options.searchWorkerPath = defaults.searchWorkerPath; await ctx.restart(); assert.equal((await ctx.search('半导体')).totalPages, 1);
 }));
+
+void test('NUL bytes in document text do not truncate pages, search snippets, citations or knowledge_search', async () => {
+  const tail = '半导体材料背景填充说明'.repeat(8) + ' 关键能带定理 结论';
+  const raw = Buffer.from(`前文摘要\x00${tail}`);
+  const verify = async ctx => {
+    const file = await ctx.add(raw, 'nul-notes.txt');
+    const pageText = ctx.manager.getPageText(file.hash, 1);
+    assert.equal(pageText, `前文摘要${tail}`);
+    const result = await ctx.search('关键能带定理');
+    assert.equal(result.totalPages, 1); assert.equal(result.hits.length, 1);
+    const [hit] = result.hits;
+    assert(hit.snippet.length > 0, 'Snippet after NUL must not be empty');
+    assert(hit.snippet.includes('关键能带定理'));
+    assert.equal(hit.snippet.includes('\0'), false);
+    assert(hit.source.locator.endOffset > hit.source.locator.startOffset);
+    assert(hit.source.locator.endOffset <= Array.from(pageText).length);
+    assert.equal(hit.snippet.slice(hit.highlights[0].start, hit.highlights[0].end), '关键能带定理');
+    const saved = await ctx.manager.createCitation(hit.source);
+    const resolved = await ctx.manager.resolveCitation(saved);
+    assert.equal(resolved.valid, true); assert.equal(resolved.fragment.text, hit.snippet);
+    const toolResult = await ctx.manager.knowledgeTool({ name: 'knowledge_search', args: { queries: ['关键能带定理'] } });
+    assert.equal(toolResult.data.count, 1); assert.equal(toolResult.evidence.length, 1);
+    assert(toolResult.evidence[0].text.includes('关键能带定理'));
+  };
+  await fixture(verify);
+  await fixture(verify, { executeDocument: undefined, parserWorkerPath: path.join(runtime, 'knowledge-parser-worker.cjs') });
+});
 })().catch(error => { console.error(error); process.exitCode = 1; });

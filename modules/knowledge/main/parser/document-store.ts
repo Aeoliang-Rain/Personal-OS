@@ -29,6 +29,10 @@ export function validateHash(hash: string): void {
   if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new DocumentParserError('INVALID_HASH', '文件 hash 无效');
 }
 
+function stripNul(value: string): string {
+  return value.replaceAll('\0', '');
+}
+
 export class DocumentStore {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -59,7 +63,7 @@ export class DocumentStore {
       VALUES (?, ?, ?, 'pending', ?, 0, ?, ?, ?)
       ON CONFLICT(file_hash) DO UPDATE SET status='pending', page_count=0,
         error_code=NULL, error_message=NULL, updated_at=excluded.updated_at, attempt_id=excluded.attempt_id`)
-      .run(`document_${hash}`, hash, type, title.slice(0, 1000), now, now, randomUUID());
+      .run(`document_${hash}`, hash, type, stripNul(title).slice(0, 1000), now, now, randomUUID());
     return this.getStatus(hash)!;
   }
   start(hash: string, attempt: string): boolean {
@@ -72,15 +76,17 @@ export class DocumentStore {
   }
   complete(hash: string, attempt: string, content: DocumentContent): void {
     validateDocument(content, hash);
+    const title = stripNul(content.title);
+    const pages = content.pages.map(page => ({ pageNumber: page.pageNumber, text: stripNul(page.text) }));
     this.transaction(() => {
       const row = this.row(hash);
       // A rescan/remove can delete this hash and cascade its job while the Worker runs.
       if (!row || row.attempt_id !== attempt || row.status !== 'processing') return;
       this.db.prepare('DELETE FROM knowledge_document_pages WHERE document_id=?').run(row.id);
       const insert = this.db.prepare('INSERT INTO knowledge_document_pages (id,document_id,page_number,content) VALUES (?,?,?,?)');
-      for (const page of content.pages) insert.run(`${row.id}:${page.pageNumber}`, row.id, page.pageNumber, page.text);
+      for (const page of pages) insert.run(`${row.id}:${page.pageNumber}`, row.id, page.pageNumber, page.text);
       this.db.prepare(`UPDATE knowledge_documents SET parser_type=?, status='completed', title=?, page_count=?, parser_version=?,
-        error_code=NULL, error_message=NULL, updated_at=? WHERE id=?`).run(content.parserType, content.title, content.pageCount, CURRENT_PARSER_VERSION, new Date().toISOString(), row.id);
+        error_code=NULL, error_message=NULL, updated_at=? WHERE id=?`).run(content.parserType, title, content.pageCount, CURRENT_PARSER_VERSION, new Date().toISOString(), row.id);
     });
   }
   fail(hash: string, attempt: string, code: string, message: string): void {
