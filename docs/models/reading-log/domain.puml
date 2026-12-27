@@ -1,0 +1,77 @@
+@startuml
+title 阅读进度 · 领域快照与隔离存储
+skinparam classAttributeIconSize 0
+hide empty methods
+
+class ReadingLogManifest {
+  id : "reading-log"
+  standalone : true
+  contractVersion : 1
+  pages : ["reading-log.page"]
+  navigation : ["reading-log.nav"]
+  dashboardCards : ["reading-log.card"]
+  context : readSummary()
+}
+
+class ReadingLogStore {
+  key : "qishi-standalone-reading-log-v1"
+  getState() : ReadingLogStoreState
+  getSnapshot() : ReadingLogSnapshot
+  subscribe(listener) : Unsubscribe
+  addItem(input)
+  updateItem(itemId, input)
+  logSession(itemId, input)
+  deleteItem(itemId)
+  importSnapshot(rawJson)
+  resetAll()
+}
+
+class ReadingLogStoreState {
+  status : ok / memory-only / corrupt / quota-exceeded / error
+  persistent : boolean
+  rawBackup : string or null
+  storageError : string or null
+}
+
+class ReadingLogSnapshot {
+  version : 1
+  updatedAt : YYYY-MM-DD
+}
+
+class ReadingItem {
+  id : string
+  type : book / paper / textbook / notes
+  title : string
+  tag : string
+  unit : 页 / 章 / 节
+  totalUnits : integer > 0
+  completedUnits : 0..totalUnits
+  targetDate : YYYY-MM-DD or empty
+  createdAt : YYYY-MM-DD
+  updatedAt : YYYY-MM-DD
+}
+
+class ReadingSessionLog {
+  id : string
+  date : YYYY-MM-DD
+  deltaUnits : integer > 0
+  note : string
+}
+
+class ReadingItemMetrics {
+  progressPercent : 0..100
+  remainingUnits : integer >= 0
+  daysLeft : integer or null
+  dailyRequiredPace : integer or null
+  recent7dUnits : integer >= 0
+  recent7dVelocity : number >= 0
+  urgency : overdue / tight / on_track / completed / no_deadline
+}
+
+ReadingLogManifest ..> ReadingLogStore : 摘要读取与组件懒加载
+ReadingLogStore --> "1" ReadingLogStoreState : 引用稳定状态
+ReadingLogStoreState "1" *-- "1" ReadingLogSnapshot : snapshot
+ReadingLogSnapshot "1" *-- "0..100" ReadingItem : items
+ReadingItem "1" *-- "0..500" ReadingSessionLog : logs
+ReadingItem ..> ReadingItemMetrics : analyzeReadingItem(today)
+@enduml

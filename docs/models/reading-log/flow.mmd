@@ -1,0 +1,29 @@
+sequenceDiagram
+    participant U as 用户
+    participant P as ReadingLogPage
+    participant M as model.ts
+    participant S as readingLogStore
+    participant LS as localStorage
+    participant C as ReadingLogCard
+    participant T as 其他标签页
+
+    U->>P: 新增条目 / 快速 +N 推进 / 确认导入
+    P->>S: addItem / logSession / importSnapshot
+    S->>M: 严格日期、范围与容量校验
+    alt 校验失败或处于 corrupt 未确认态
+        M-->>S: error
+        S-->>P: 返回错误并保留草稿
+    else 校验通过
+        M-->>S: 不可变新快照 ReadingLogSnapshot
+        S->>LS: setItem('qishi-standalone-reading-log-v1', json)
+        alt QuotaExceededError 或 SecurityError
+            LS-->>S: 抛出存储异常
+            S-->>P: 保持原快照并提示 storageError
+        else 持久化成功
+            S->>P: 通知订阅者刷新
+            S->>C: 通知订阅者刷新首页卡片
+            LS-->>T: 派发 storage 事件
+            T->>S: onStorageEvent 校验并同步快照
+        end
+    end
+    Note over S,C: 最后一个订阅者退订时自动 removeEventListener('storage')
