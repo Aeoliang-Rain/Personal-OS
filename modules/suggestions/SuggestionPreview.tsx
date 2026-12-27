@@ -6,28 +6,77 @@ import { selectHomeSuggestions } from './experience/home-preview';
 import type { ProactiveDesktopApi, ProactivePlanningDraft } from './experience/experience-types';
 import type { SuggestionSnapshot } from './types';
 
+type ProactiveClient = ReturnType<typeof createProactiveClient>;
+
 export function SuggestionPreview({ api, refreshKey, canStart, beforePrepare, onPrepare, onOpenCenter }: {
   api?: ProactiveDesktopApi; refreshKey: string | null; canStart: boolean;
   beforePrepare: () => Promise<void>; onPrepare: (draft: ProactivePlanningDraft) => void; onOpenCenter: () => void;
 }) {
   const client = useMemo(() => api ? createProactiveClient(api) : null, [api]);
+  const [ownerClient, setOwnerClient] = useState(client);
   const [snapshot, setSnapshot] = useState<SuggestionSnapshot | null>(null);
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const lock = useRef(false), epoch = useRef(0), mounted = useRef(false), allowed = useRef(canStart);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (ownerClient !== client) {
+    setOwnerClient(client);
+    setSnapshot(null);
+    setError('');
+    setBusy(false);
+  }
+  const mounted = useRef(false);
+  const allowed = useRef(canStart);
+  const activeClient = useRef<ProactiveClient | null>(null);
+  const clientGeneration = useRef(0);
+  const syncedClientGeneration = useRef(0);
+  const epoch = useRef(0);
+  const activeAction = useRef(0);
+  const actionSequence = useRef(0);
+  const pendingRefresh = useRef(false);
   const reader = useRef<() => Promise<void>>(async () => {});
-  useEffect(() => { allowed.current = canStart; }, [canStart]);
+
   useEffect(() => {
-    if (!client) return;
-    let active = true;
     mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeClient.current = null;
+      clientGeneration.current += 1;
+      epoch.current += 1;
+      activeAction.current = 0;
+      pendingRefresh.current = false;
+    };
+  }, []);
+
+  useEffect(() => { allowed.current = canStart; }, [canStart]);
+
+  useEffect(() => {
+    const generation = ++clientGeneration.current;
+    activeClient.current = client;
+    epoch.current += 1;
+    activeAction.current = 0;
+    pendingRefresh.current = false;
+    if (!client) {
+      reader.current = async () => {};
+      return;
+    }
+    let active = true;
     const read = async () => {
-      if (lock.current) return;
+      if (!active || activeClient.current !== client || generation !== clientGeneration.current) return;
+      if (activeAction.current !== 0) {
+        pendingRefresh.current = true;
+        return;
+      }
       const ticket = ++epoch.current;
       try {
         const result = await client.getSnapshot();
-        if (active && ticket === epoch.current) { setSnapshot(result.snapshot); setError(''); }
+        if (active && mounted.current && activeClient.current === client && generation === clientGeneration.current && ticket === epoch.current) {
+          setSnapshot(result.snapshot);
+          setError('');
+        }
       } catch {
-        if (active && ticket === epoch.current) { setSnapshot(null); setError('建议暂不可用，请重新载入或查看建议中心。'); }
+        if (active && mounted.current && activeClient.current === client && generation === clientGeneration.current && ticket === epoch.current) {
+          setSnapshot(null);
+          setError('建议暂不可用，请重新载入或查看建议中心。');
+        }
       }
     };
     reader.current = read;
@@ -35,29 +84,62 @@ export function SuggestionPreview({ api, refreshKey, canStart, beforePrepare, on
     window.addEventListener('focus', focus);
     void read();
     return () => {
-      active = false; mounted.current = false; reader.current = async () => {};
+      active = false;
+      if (activeClient.current === client) activeClient.current = null;
+      reader.current = async () => {};
       window.removeEventListener('focus', focus);
     };
+  }, [client]);
+
+  useEffect(() => {
+    if (syncedClientGeneration.current !== clientGeneration.current) {
+      syncedClientGeneration.current = clientGeneration.current;
+      return;
+    }
+    if (!client) return;
+    void reader.current();
   }, [client, refreshKey]);
 
   async function prepare(id: string) {
-    if (!client || !snapshot || lock.current || !allowed.current) return;
-    lock.current = true; epoch.current++; setBusy(true); setError('');
+    if (!client || activeClient.current !== client || !snapshot || activeAction.current !== 0 || !allowed.current) return;
+    const generation = clientGeneration.current;
+    const actionId = ++actionSequence.current;
+    activeAction.current = actionId;
+    epoch.current += 1;
+    setBusy(true);
+    setError('');
+    const isCurrent = () => mounted.current && activeClient.current === client
+      && generation === clientGeneration.current && activeAction.current === actionId;
     try {
       await beforePrepare();
-      if (!mounted.current || !allowed.current) return;
+      if (!isCurrent() || !allowed.current) return;
       const result = await client.preparePlanning(id, { userConfirmed: true,
         expectedVersion: { generation: snapshot.generation, revision: snapshot.revision } });
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       setSnapshot(result.snapshot);
       if (result.draft) onPrepare(result.draft);
     } catch (cause) {
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       setError(cause instanceof Error ? cause.message : '建议暂不可处理，请重新载入。');
       // Reflect changed permission / expired metadata without retrying the user's command.
-      try { const latest = await client.getSnapshot(); if (mounted.current) setSnapshot(latest.snapshot); }
-      catch { if (mounted.current) setSnapshot(null); }
-    } finally { lock.current = false; if (mounted.current) setBusy(false); }
+      try {
+        const latest = await client.getSnapshot();
+        if (isCurrent()) setSnapshot(latest.snapshot);
+      } catch {
+        if (isCurrent()) setSnapshot(null);
+      }
+    } finally {
+      if (activeAction.current === actionId) {
+        activeAction.current = 0;
+        if (mounted.current && activeClient.current === client && generation === clientGeneration.current) {
+          setBusy(false);
+          if (pendingRefresh.current) {
+            pendingRefresh.current = false;
+            void reader.current();
+          }
+        }
+      }
+    }
   }
 
   const preview = snapshot ? selectHomeSuggestions(snapshot, new Date().toISOString()) : { items: [], total: 0 };
