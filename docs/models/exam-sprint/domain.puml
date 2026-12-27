@@ -1,0 +1,111 @@
+@startuml
+title 考前冲刺 · 独立模块领域与存储契约
+skinparam classAttributeIconSize 0
+hide empty methods
+class ExamSprintManifest <<StandaloneModule>> {
+  id : "exam-sprint"
+  standalone : true
+  contractVersion : 1
+  pages : ["exam-sprint.page"]
+  navigation : ["exam-sprint.nav"]
+  dashboardCards : ["exam-sprint.card"]
+  context : readSummary()
+}
+interface ExamSprintStore {
+  getSnapshot() : ExamSprintSnapshot
+  getServerSnapshot() : ExamSprintSnapshot
+  subscribe(listener) : () => void
+  reload() : ExamSprintSnapshot
+  readRawStorage() : string | null
+  addExam(input) : MutationResult
+  deleteExam(examId) : MutationResult
+  addChapter(examId, input) : MutationResult
+  deleteChapter(examId, chapterId) : MutationResult
+  advanceChapter(examId, chapterId, todayIso?) : MutationResult
+  undoChapter(examId, chapterId) : MutationResult
+  applyImport(exams) : MutationResult
+  resetAll() : MutationResult
+}
+interface StorageLike {
+  getItem(key) : string | null
+  setItem(key, value) : void
+  removeItem(key) : void
+}
+class ExamSprintSnapshot {
+  version : number
+  exams : ExamPlan[]
+  status : ready / corrupt / storage-unavailable / quota-exceeded / write-error
+  error : string | null
+  hasCorruptRawBackup : boolean
+}
+class MutationResult <<union>> {
+  ok : boolean
+  snapshot : ExamSprintSnapshot
+  error : 失败分支说明
+}
+class ImportPreviewResult <<union>> {
+  ok : boolean
+  exams : ExamPlan[]
+  examCount : number
+  chapterCount : number
+  totalCheckpoints : number
+  completedCheckpoints : number
+  error : 失败分支说明
+}
+class ExamPlan {
+  id : string
+  title : string
+  subject : string
+  examDate : string
+  createdAt : string
+}
+class ExamChapter {
+  id : string
+  title : string
+  difficulty : easy / medium / hard
+  startDate : string
+  checkpoints : string[]
+  completedStage : number
+}
+class ReviewHistoryEntry {
+  completedStage : number
+  checkpointDate : string
+  completedAt : string
+}
+class DailyReviewQueue {
+  todayIso : string
+  overdue : ReviewQueueItem[]
+  dueToday : ReviewQueueItem[]
+  upcoming : ReviewQueueItem[]
+  pastExams : ExamPlan[]
+}
+class ReviewQueueItem {
+  examId : string
+  chapterId : string
+  difficulty : easy / medium / hard
+  checkpointDate : string
+  stageIndex : number
+  totalStages : number
+  isNext : boolean
+  daysUntilCheckpoint : number
+  daysUntilExam : number
+}
+class DailyPaceSuggestion {
+  remainingCheckpoints : number
+  remainingDays : number
+  checkpointsPerDay : number
+  status : completed / on-track / intense / exam-day / past
+  label : string
+}
+ExamSprintManifest ..> ExamSprintStore : context / UI 共享单实例
+ExamSprintStore ..> StorageLike : 隔离键 qishi-standalone-exam-sprint-v1
+ExamSprintStore ..> ExamSprintSnapshot : 发布只读快照
+ExamSprintStore ..> MutationResult : 变更回执
+ExamSprintStore ..> ImportPreviewResult : 校验导入预览
+ExamSprintSnapshot "1" *-- "0..50" ExamPlan : exams
+ExamPlan "1" *-- "0..100" ExamChapter : chapters
+ExamChapter "1" *-- "0..*" ReviewHistoryEntry : history
+DailyReviewQueue "1" *-- "0..*" ReviewQueueItem : overdue / dueToday / upcoming
+DailyReviewQueue ..> ExamPlan : pastExams
+DailyPaceSuggestion ..> ExamPlan : 按今日计算日均节奏
+@enduml

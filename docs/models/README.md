@@ -47,6 +47,7 @@ flowchart TB
 | [个人工具](personal-tools/README.md) | 重要日、随机抽取、快照命令与订阅 | [流程](personal-tools/flow.mmd) | [结构](personal-tools/domain.puml) |
 | [角色](character/README.md) | 业务事件、状态演进、场景、素材与动画 | [流程](character/flow.mmd) | [结构](character/domain.puml) |
 | [学分绩点规划](gpa-planner/README.md) | 绩点算法、课程模拟、目标反推、独立存储与摘要 | [流程](gpa-planner/flow.mmd) | [结构](gpa-planner/domain.puml) |
+| [考前冲刺](exam-sprint/README.md) | 间隔重复排期、每日复习队列、隔离存储与摘要引用 | [流程](exam-sprint/flow.mmd) | [结构](exam-sprint/domain.puml) |
 
 ## 宿主与基础设施
 

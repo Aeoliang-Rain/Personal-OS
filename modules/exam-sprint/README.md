@@ -40,6 +40,7 @@
 ## 验证命令
 
 ```bash
+node desktop/verify-models.cjs
 node --test desktop/verify-exam-sprint.cjs desktop/verify-module-host.cjs
 pnpm module:dashboard:test
 pnpm module:check
@@ -47,13 +48,13 @@ pnpm typecheck
 pnpm desktop:renderer
 ```
 
-在独立预览中访问 `pnpm module:preview` 后选择「考前冲刺」（`/?module=exam-sprint`）或切换至 `dashboard` 查看卡片。
+在独立预览中访问 `pnpm module:preview` 后选择「考前冲刺」（`/?module=exam-sprint`）或切换至 `dashboard` 查看卡片。模块现状模型与图源见 [考前冲刺模型文档](../../docs/models/exam-sprint/README.md)。
 
 ## 回退方法
 
 本模块无数据库迁移、无 IPC 契约变更、无主进程打包依赖。如需回退：
 
 1. 从 `application/module-registry.ts` 移除 `examSprint` 导入与 `standaloneModules` 中的条目；
-2. 删除 `modules/exam-sprint/` 目录与 `desktop/verify-exam-sprint.cjs`。
+2. 删除 `modules/exam-sprint/`、`docs/models/exam-sprint/` 与 `desktop/verify-exam-sprint.cjs`，并移除 `docs/models/README.md` 中的对应索引行。
 
 浏览器侧独立键 `'qishi-standalone-exam-sprint-v1'` 与宿主数据完全隔离，无需任何数据迁移或清理步骤。

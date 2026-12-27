@@ -647,7 +647,7 @@ test('storage enforces key isolation, non-destructive corrupt-JSON recovery, Sec
 test('StandaloneModule manifest, registry contract, lazy UI components, and AI context summary all work cleanly', async () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
-  const { examSprint } = loadTsModule(path.join(root, 'modules/exam-sprint/manifest.tsx'));
+  const { examSprint } = loadTsModule(path.join(root, 'modules/exam-sprint/manifest.ts'));
   const { standaloneModules, manifests } = loadTsModule(
     path.join(root, 'application/module-registry.ts'),
   );
