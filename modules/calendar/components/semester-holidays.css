@@ -1,0 +1,365 @@
+/* Semantic theme tokens only (--color-*); loaded via modules/calendar/renderer.ts. */
+.semester-holiday-overview {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-card-bg);
+  color: var(--color-text);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.semester-holiday-overview .sh-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.semester-holiday-overview .sh-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.semester-holiday-overview .sh-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.semester-holiday-overview .sh-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.semester-holiday-overview .sh-readout {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.semester-holiday-overview .sh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.semester-holiday-overview .sh-next-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+}
+
+.semester-holiday-overview .sh-next-badge.is-active {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.semester-holiday-overview .sh-copy-btn,
+.semester-holiday-overview .sh-toggle-btn,
+.semester-holiday-overview .sh-dismiss-btn {
+  cursor: pointer;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.semester-holiday-overview .sh-copy-btn {
+  background: var(--color-selected);
+  color: var(--color-primary-text);
+  border-color: var(--color-border);
+  font-weight: 500;
+}
+
+.semester-holiday-overview .sh-copy-btn:hover,
+.semester-holiday-overview .sh-toggle-btn:hover,
+.semester-holiday-overview .sh-dismiss-btn:hover {
+  background: var(--color-hover);
+}
+
+.semester-holiday-overview .sh-copy-btn:focus-visible,
+.semester-holiday-overview .sh-toggle-btn:focus-visible,
+.semester-holiday-overview .sh-dismiss-btn:focus-visible,
+.semester-holiday-overview .sh-export-textarea:focus-visible {
+  outline: 2px solid var(--color-focus-contrast);
+  outline-offset: 2px;
+}
+
+.semester-holiday-overview .sh-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.semester-holiday-overview .sh-progress-bar {
+  flex: 1;
+  height: 8px;
+  min-width: 80px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-surface-alt);
+  accent-color: var(--color-primary);
+  overflow: hidden;
+}
+
+.semester-holiday-overview .sh-progress-bar::-webkit-progress-bar {
+  border-radius: 999px;
+  background: var(--color-surface-alt);
+}
+
+.semester-holiday-overview .sh-progress-bar::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+.semester-holiday-overview .sh-progress-bar::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+.semester-holiday-overview .sh-progress-percent {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary-text);
+  min-width: 36px;
+  text-align: right;
+}
+
+.semester-holiday-overview .sh-copy-status {
+  display: block;
+  font-size: 12px;
+  color: var(--color-success-text);
+}
+
+.semester-holiday-overview .sh-export-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-alt);
+}
+
+.semester-holiday-overview .sh-export-fallback-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.semester-holiday-overview .sh-export-fallback .sh-copy-status {
+  color: var(--color-text);
+}
+
+.semester-holiday-overview .sh-export-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--color-input-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--color-input-bg);
+  color: var(--color-text);
+  resize: vertical;
+}
+
+.semester-holiday-overview .sh-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+
+.semester-holiday-overview .sh-meta,
+.semester-holiday-overview .sh-empty,
+.semester-holiday-overview .sh-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.semester-holiday-overview .sh-holiday-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.semester-holiday-overview .sh-holiday-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.semester-holiday-overview .sh-holiday-item.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-selected);
+}
+
+.semester-holiday-overview .sh-holiday-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.semester-holiday-overview .sh-holiday-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.semester-holiday-overview .sh-holiday-main strong {
+  font-size: 13px;
+  color: var(--color-text);
+}
+
+.semester-holiday-overview .sh-holiday-dates {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.semester-holiday-overview .sh-countdown-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--color-badge-bg);
+  color: var(--color-primary-text);
+}
+
+.semester-holiday-overview .sh-countdown-badge.is-active {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.semester-holiday-overview .sh-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.semester-holiday-overview .sh-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.semester-holiday-overview .sh-pill-info {
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+}
+
+.semester-holiday-overview .sh-pill-success {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.semester-holiday-overview .sh-pill-warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.semester-holiday-overview .sh-pill-neutral {
+  background: var(--color-surface-alt);
+  color: var(--color-text-secondary);
+}
+
+.semester-holiday-overview .sh-course-impact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.semester-holiday-overview .sh-course-impact-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.semester-holiday-overview .sh-course-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.semester-holiday-overview .sh-course-tag.is-annotated {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.semester-holiday-overview .sh-course-tag.is-pending {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.semester-holiday-overview .sh-makeup-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+  font-size: 12px;
+}
+
+.semester-holiday-overview .sh-makeup-label {
+  font-weight: 600;
+}
+
+.semester-holiday-overview .sh-makeup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
