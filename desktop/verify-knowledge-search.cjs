@@ -222,4 +222,119 @@ void test('Worker crash is isolated and the next session can search existing pag
   await ctx.manager.close(); ctx.options.searchWorkerPath = worker; await ctx.restart(); await assert.rejects(ctx.search('半导体'), /进程/);
   await ctx.manager.close(); ctx.options.searchWorkerPath = defaults.searchWorkerPath; await ctx.restart(); assert.equal((await ctx.search('半导体')).totalPages, 1);
 }));
+
+function searchWithScope(database, options, scope) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(defaults.searchWorkerPath, { workerData: { filename: database, options, scope } });
+    let settled = false;
+    const finish = (error, result) => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate().then(() => (error ? reject(error) : resolve(result)), reject);
+    };
+    worker.once('message', packet => {
+      if (packet.result) finish(null, packet.result);
+      else finish(new Error(packet.error?.message ?? 'search worker failed'));
+    });
+    worker.once('error', error => finish(error));
+    worker.once('exit', () => finish(new Error('search worker exited unexpectedly')));
+  });
+}
+
+void test('scoped and unscoped search never leak disabled or out-of-scope duplicate paths or location counts', () => fixture(async ctx => {
+  const pausedDir = path.join(ctx.root, 'a-paused');
+  const activeDir = path.join(ctx.root, 'b-active');
+  fs.mkdirSync(pausedDir);
+  fs.mkdirSync(activeDir);
+  const content = '量子霍尔效应与能带拓扑结构。';
+  const pausedPath = path.join(pausedDir, 'secret-paused.txt');
+  const activePath = path.join(activeDir, 'public-active.txt');
+  fs.writeFileSync(pausedPath, content);
+  fs.writeFileSync(activePath, content);
+  const pausedFolder = await ctx.manager.addFolder(pausedDir);
+  const activeFolder = await ctx.manager.addFolder(activeDir);
+  await ctx.manager.scanFolder(pausedFolder.id);
+  await ctx.manager.scanFolder(activeFolder.id);
+  const file = ctx.manager.listFiles().files[0];
+  ctx.manager.parseFile(file.hash);
+  await ctx.manager.whenIdle();
+
+  const narrowWhileEnabled = await searchWithScope(ctx.database, { query: '量子霍尔' }, { folderIds: [activeFolder.id] });
+  assert.equal(narrowWhileEnabled.totalPages, 1);
+  assert.equal(narrowWhileEnabled.hits[0].filename, 'public-active.txt');
+  assert.equal(narrowWhileEnabled.hits[0].path, activePath);
+  assert.equal(narrowWhileEnabled.hits[0].locationCount, 1);
+  assert.equal((await searchWithScope(ctx.database, { query: '量子霍尔', folderId: pausedFolder.id }, { folderIds: [activeFolder.id] })).totalPages, 0);
+
+  await ctx.manager.setFolderEnabled(pausedFolder.id, false);
+  const scoped = await searchWithScope(ctx.database, { query: '量子霍尔' }, { folderIds: [activeFolder.id] });
+  assert.equal(scoped.totalPages, 1);
+  assert.equal(scoped.hits[0].filename, 'public-active.txt');
+  assert.equal(scoped.hits[0].path, activePath);
+  assert.equal(scoped.hits[0].locationCount, 1);
+  assert.doesNotMatch(JSON.stringify(scoped), /secret-paused/);
+
+  const unscoped = await ctx.search('量子霍尔');
+  assert.equal(unscoped.totalPages, 1);
+  assert.equal(unscoped.hits[0].filename, 'public-active.txt');
+  assert.equal(unscoped.hits[0].path, activePath);
+  assert.equal(unscoped.hits[0].locationCount, 1);
+  assert.doesNotMatch(JSON.stringify(unscoped), /secret-paused/);
+
+  assert.equal((await searchWithScope(ctx.database, { query: '量子霍尔' }, { folderIds: [pausedFolder.id] })).totalPages, 0);
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash), { fileHash: file.hash, status: 'available', path: activePath });
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash, pausedFolder.id), { fileHash: file.hash, status: 'not_indexed', path: null });
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash, activeFolder.id), { fileHash: file.hash, status: 'available', path: activePath });
+
+  fs.unlinkSync(activePath);
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash), { fileHash: file.hash, status: 'missing', path: activePath });
+}));
+
+void test('pausing a folder excludes its files from search and checkDocumentSource to match citation validation', () => fixture(async ctx => {
+  const file = await ctx.add('超导材料与约瑟夫森结。', 'paused-only.txt');
+  const folder = ctx.manager.listFolders()[0];
+  const beforeHit = (await ctx.search('超导材料')).hits[0];
+  assert.equal(beforeHit.fileHash, file.hash);
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash), { fileHash: file.hash, status: 'available', path: file.path });
+
+  await ctx.manager.setFolderEnabled(folder.id, false);
+  assert.equal((await ctx.search('超导材料')).totalPages, 0);
+  assert.equal((await ctx.search('超导材料', { folderId: folder.id })).totalPages, 0);
+  assert.equal((await ctx.search('', { folderId: folder.id })).totalPages, 0);
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash), { fileHash: file.hash, status: 'not_indexed', path: null });
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash, folder.id), { fileHash: file.hash, status: 'not_indexed', path: null });
+  await assert.rejects(ctx.manager.createCitation(beforeHit.source));
+
+  await ctx.manager.setFolderEnabled(folder.id, true);
+  const afterHit = (await ctx.search('超导材料')).hits[0];
+  assert.equal(afterHit.fileHash, file.hash);
+  assert.deepEqual(await ctx.manager.checkDocumentSource(file.hash), { fileHash: file.hash, status: 'available', path: file.path });
+  const citation = await ctx.manager.createCitation(afterHit.source);
+  assert.equal((await ctx.manager.validateCitation(citation)).valid, true);
+}));
+
+void test('blank pages are excluded from filtered searches so every hit produces a valid CitationSource', () => fixture(async ctx => {
+  await ctx.add('', 'blank-only.txt');
+  const mixed = await ctx.add('\f第二页有效正文。\f', 'mixed-blank.txt');
+  const folder = ctx.manager.listFolders()[0];
+
+  const byFolder = await ctx.search('', { folderId: folder.id });
+  assert.equal(byFolder.totalFiles, 1);
+  assert.equal(byFolder.totalPages, 1);
+  assert.equal(byFolder.hits.length, 1);
+  assert.equal(byFolder.hits[0].fileHash, mixed.hash);
+  assert.equal(byFolder.hits[0].pageNumber, 2);
+  assert.equal(byFolder.hits[0].snippet, '第二页有效正文。');
+  assert(byFolder.hits[0].source.locator.endOffset > byFolder.hits[0].source.locator.startOffset);
+
+  const byCategory = await ctx.search('', { category: 'unclassified' });
+  assert.equal(byCategory.totalFiles, 1);
+  assert.equal(byCategory.totalPages, 1);
+  assert.equal(byCategory.hits.length, 1);
+
+  for (const hit of [...byFolder.hits, ...byCategory.hits]) {
+    const citation = await ctx.manager.createCitation(hit.source);
+    assert.equal((await ctx.manager.validateCitation(citation)).valid, true);
+  }
+}));
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -17,23 +17,27 @@ export function searchDocumentPages(filename: string, options: KnowledgeSearchQu
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
-    const params: (string | number)[] = [], conditions = ["d.status='completed'",
-      'EXISTS(SELECT 1 FROM knowledge_file_locations current_location WHERE current_location.file_id=f.id)'];
+    const scopeFolderIds = scope ? JSON.stringify(scope.folderIds) : null;
+    const activeLocationJoin = 'FROM knowledge_file_locations l JOIN knowledge_folders kf ON kf.id=l.folder_id AND kf.enabled=1';
+    const locationConditions = ['l.file_id=f.id'];
+    const locationParams: (string | number)[] = [];
+    if (folderId) { locationConditions.push('l.folder_id=?'); locationParams.push(folderId); }
+    if (scopeFolderIds !== null) {
+      locationConditions.push('l.folder_id IN (SELECT value FROM json_each(?))');
+      locationParams.push(scopeFolderIds);
+    }
+    const matchingLocation = `${activeLocationJoin} WHERE ${locationConditions.join(' AND ')}`;
+    const countLocation = `${activeLocationJoin} WHERE l.file_id=f.id${scopeFolderIds !== null ? ' AND l.folder_id IN (SELECT value FROM json_each(?))' : ''}`;
+    const countParams = scopeFolderIds !== null ? [scopeFolderIds] : [];
+    const params: (string | number)[] = [...locationParams];
+    const conditions = ["d.status='completed'", 'length(p.content)>0', `EXISTS(SELECT 1 ${matchingLocation})`];
     if (match) { conditions.push('knowledge_page_search MATCH ?'); params.push(match); }
     // Two-character Chinese terms use literal scans; longer terms also get a literal post-filter.
     for (const term of terms) { conditions.push('instr(lower(p.content),lower(?))>0'); params.push(term); }
-    if (folderId) {
-      conditions.push('EXISTS(SELECT 1 FROM knowledge_file_locations l WHERE l.file_id=f.id AND l.folder_id=?)'); params.push(folderId);
-    }
     // Rank across the entire active library, excluding inactive roots before LIMIT.
-    if (scope) {
-      conditions.push(`EXISTS(SELECT 1 FROM knowledge_file_locations l WHERE l.file_id=f.id
-        AND l.folder_id IN (SELECT value FROM json_each(?)))`);
-      params.push(JSON.stringify(scope.folderIds));
-      if (scope.fileHashes) {
-        conditions.push('d.file_hash IN (SELECT value FROM json_each(?))');
-        params.push(JSON.stringify(scope.fileHashes));
-      }
+    if (scope?.fileHashes) {
+      conditions.push('d.file_hash IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(scope.fileHashes));
     }
     const effectiveCategory = "COALESCE(o.category,r.category,CASE WHEN ap.status='completed' THEN ap.category END,json_extract(c.result_json,'$.category'))";
     if (category === 'unclassified') conditions.push(`${effectiveCategory} IS NULL`);
@@ -54,27 +58,28 @@ export function searchDocumentPages(filename: string, options: KnowledgeSearchQu
     const totals = db.prepare(`SELECT COUNT(*) AS pages,COUNT(DISTINCT d.file_hash) AS files ${from}`).get(...params) as { pages: number; files: number };
     // Only a bounded substring crosses the Worker boundary. SQL substr counts Unicode code points.
     const start = terms.length ? 'max(1,instr(lower(p.content),lower(?))-60)' : '1';
-    const rows = db.prepare(`SELECT d.id AS document_id,d.file_hash,f.filename,f.path,d.title,d.parser_type,d.parser_version,p.page_number,
+    const rows = db.prepare(`SELECT d.id AS document_id,d.file_hash,
+      (SELECT l.filename ${matchingLocation} ORDER BY l.path_key,l.folder_id LIMIT 1) AS resolved_filename,
+      (SELECT l.path ${matchingLocation} ORDER BY l.path_key,l.folder_id LIMIT 1) AS resolved_path,
+      d.title,d.parser_type,d.parser_version,p.page_number,
       ${effectiveCategory} AS category,CASE WHEN o.category IS NOT NULL OR r.category IS NOT NULL THEN 'manual' WHEN (ap.status='completed' AND ap.category IS NOT NULL) OR c.id IS NOT NULL THEN 'ai' END AS category_source,
       substr(p.content,${start},240) AS snippet,${start} AS snippet_start,length(p.content) AS content_length,
-      (SELECT COUNT(*) FROM knowledge_file_locations l WHERE l.file_id=f.id) AS location_count
-      ${from} ORDER BY ${match ? 'bm25(knowledge_page_search),' : ''} f.filename COLLATE NOCASE,d.file_hash,p.page_number LIMIT ? OFFSET ?`)
-      .all(...(terms.length ? [terms[0], terms[0]] : []), ...params, limit, offset) as {
-        document_id: string; file_hash: string; filename: string; path: string; title: string; parser_type: ParserType; parser_version: string;
+      (SELECT COUNT(*) ${countLocation}) AS location_count
+      ${from} ORDER BY ${match ? 'bm25(knowledge_page_search),' : ''} resolved_filename COLLATE NOCASE,d.file_hash,p.page_number LIMIT ? OFFSET ?`)
+      .all(...locationParams, ...locationParams, ...(terms.length ? [terms[0], terms[0]] : []), ...countParams, ...params, limit, offset) as {
+        document_id: string; file_hash: string; resolved_filename: string; resolved_path: string; title: string; parser_type: ParserType; parser_version: string;
         page_number: number; category: KnowledgeCategory | DocumentCategory | null; category_source: 'manual' | 'ai' | null;
         snippet: string; snippet_start: number; content_length: number; location_count: number;
       }[];
-    const location = db.prepare(`SELECT path,filename FROM knowledge_file_locations WHERE file_id=? AND folder_id=? ORDER BY path_key LIMIT 1`);
     const line = db.prepare(`SELECT 1+length(substr(content,1,?))-length(replace(substr(content,1,?),char(10),'')) AS start_line
       FROM knowledge_document_pages WHERE document_id=? AND page_number=?`);
     const hits = rows.map(row => {
-      const scoped = folderId ? location.get(`knowledge_${row.file_hash}`, folderId) as { path: string; filename: string } : null;
       const startOffset = row.snippet_start - 1;
       const startLine = row.parser_type === 'txt' || row.parser_type === 'markdown'
         ? (line.get(startOffset, startOffset, row.document_id, row.page_number) as { start_line: number }).start_line : 1;
       const source = { fileHash: row.file_hash, documentId: row.document_id, parserVersion: row.parser_version, pageNumber: row.page_number,
         locator: createLocator(row.parser_type, startOffset, row.snippet, startLine), contentFingerprint: contentFingerprint(row.snippet) };
-      return { source, fragment: fragmentFromSource(source), fileHash: row.file_hash, filename: scoped?.filename ?? row.filename, path: scoped?.path ?? row.path,
+      return { source, fragment: fragmentFromSource(source), fileHash: row.file_hash, filename: row.resolved_filename, path: row.resolved_path,
         title: row.title, parserType: row.parser_type, parserVersion: row.parser_version, pageNumber: row.page_number,
         locationCount: row.location_count, category: row.category, categorySource: row.category_source,
         snippet: row.snippet, highlights: highlightRanges(row.snippet, terms), before: row.snippet_start > 1,
