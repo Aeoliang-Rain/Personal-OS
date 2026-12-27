@@ -27,4 +27,34 @@
 .homework-actions button { display: inline-flex; align-items: center; gap: 4px; min-height: 27px; padding: 3px 7px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); font-size: 11px; white-space: nowrap; }
 .homework-save-error { margin: 0; padding: 0 12px 10px; color: var(--color-error-text); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .homework-expand { display: block; margin: 5px 0 0 auto; }
-@media (max-width: 700px) { .homework-deadlines-card { padding: 14px; } .homework-card-heading { align-items: flex-start; flex-wrap: wrap; } .homework-row { grid-template-columns: minmax(0,1fr); } .homework-open { grid-column: 1; grid-row: auto; } .homework-remaining { grid-column: 1; text-align: left; } .homework-actions { grid-column: 1; justify-content: flex-start; } }
+.homework-radar { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-surface-alt); min-width: 0; }
+.homework-radar-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.homework-radar-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.homework-radar-title svg { color: var(--color-warning-text); flex-shrink: 0; }
+.homework-radar-title h3 { margin: 0; font-size: 12px; font-weight: 650; color: var(--color-text); }
+.homework-radar-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text-secondary); font-size: 11px; line-height: 1.4; }
+.homework-radar-pill-warn { background: var(--color-warning-bg); border-color: var(--color-warning); color: var(--color-warning-text); font-weight: 600; }
+.homework-radar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.homework-radar-copy, .homework-radar-toggle, .homework-radar-fallback-close { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 3px 8px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text-secondary); font-size: 11px; white-space: nowrap; }
+.homework-radar-body { display: grid; gap: 8px; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--color-border); min-width: 0; }
+.homework-radar-buckets { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11px; color: var(--color-text-secondary); }
+.homework-radar-bottlenecks { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.homework-radar-label { display: inline-flex; align-items: center; border-radius: 6px; padding: 2px 6px; background: var(--color-warning-bg); color: var(--color-warning-text); font-size: 11px; font-weight: 600; flex-shrink: 0; }
+.homework-radar-day-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; min-width: 0; }
+.homework-radar-day { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 3px 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); font-size: 11px; color: var(--color-text); }
+.homework-radar-day strong { font-weight: 600; color: var(--color-warning-text); }
+.homework-radar-day span { color: var(--color-text-secondary); }
+.homework-radar-note { margin: 0; font-size: 11px; color: var(--color-text-secondary); }
+.homework-radar-callout { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); min-width: 0; }
+.homework-radar-callout-overdue { border-color: var(--color-error); background: var(--color-error-bg); }
+.homework-radar-callout-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
+.homework-radar-callout-tag { display: inline-block; width: fit-content; border-radius: 5px; padding: 1px 6px; background: var(--color-badge-bg); color: var(--color-primary-text); font-size: 10px; font-weight: 600; }
+.homework-radar-callout-overdue .homework-radar-callout-tag { background: var(--color-surface); color: var(--color-error-text); }
+.homework-radar-callout-info strong { font-size: 12px; font-weight: 650; color: var(--color-text); overflow-wrap: anywhere; }
+.homework-radar-callout-info span:last-child { font-size: 11px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.homework-radar-schedule { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px 10px; border: 1px solid var(--color-primary); border-radius: 8px; background: var(--color-primary); color: var(--color-on-primary); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.homework-deadlines-card .homework-radar-schedule:hover:not(:disabled) { background: var(--color-primary-hover); color: var(--color-on-primary); }
+.homework-radar-fallback { display: grid; gap: 6px; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--color-border); min-width: 0; }
+.homework-radar-fallback-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--color-text-secondary); }
+.homework-radar-fallback-text { width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--color-input-border); border-radius: 8px; background: var(--color-input-bg); color: var(--color-text); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+@media (max-width: 700px) { .homework-deadlines-card { padding: 14px; } .homework-card-heading { align-items: flex-start; flex-wrap: wrap; } .homework-row { grid-template-columns: minmax(0,1fr); } .homework-open { grid-column: 1; grid-row: auto; } .homework-remaining { grid-column: 1; text-align: left; } .homework-actions { grid-column: 1; justify-content: flex-start; } .homework-radar-header { align-items: flex-start; } .homework-radar-callout { align-items: flex-start; } }
