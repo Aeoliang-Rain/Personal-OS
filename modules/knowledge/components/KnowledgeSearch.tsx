@@ -1,5 +1,6 @@
 'use client';
 
+import { folderLabel } from './folder-label';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { KnowledgeCitationSourceButton } from './KnowledgeCitationSource';
@@ -79,7 +80,7 @@ export function KnowledgeSearch({ api, folders, revision }: { api: KnowledgeDesk
         <option value="unclassified">未分类</option>
       </select>
       <label htmlFor={`${id}-folder`}>来源目录</label><select id={`${id}-folder`} value={folderId} onChange={event => setFolderId(event.target.value)}>
-        <option value="">全部目录</option>{folders.map(folder => <option key={folder.id} value={folder.id}>{folder.path.split(/[\\/]/).pop()}{!folder.enabled && '（已暂停）'}</option>)}
+        <option value="">全部目录</option>{folders.map(folder => <option key={folder.id} value={folder.id}>{folderLabel(folder, folders)}{!folder.enabled && '（已暂停）'}</option>)}
       </select>
       <Button type="submit" size="sm" disabled={loading || rebuilding || (!query.trim() && category === 'all' && !folderId)}>搜索正文</Button>
     </form>
