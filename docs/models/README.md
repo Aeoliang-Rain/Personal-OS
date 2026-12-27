@@ -46,6 +46,7 @@ flowchart TB
 | [营养](nutrition/README.md) | 餐次、身体资料、目标和训练日建议 | [流程](nutrition/flow.mmd) | [结构](nutrition/domain.puml) |
 | [个人工具](personal-tools/README.md) | 重要日、随机抽取、快照命令与订阅 | [流程](personal-tools/flow.mmd) | [结构](personal-tools/domain.puml) |
 | [角色](character/README.md) | 业务事件、状态演进、场景、素材与动画 | [流程](character/flow.mmd) | [结构](character/domain.puml) |
+| [课程闪卡](flashcards/README.md) | SM-2 间隔复习、批量导入预览、隔离存储与讲义导出 | [流程](flashcards/flow.mmd) | [结构](flashcards/domain.puml) |
 
 ## 宿主与基础设施
 

@@ -1,0 +1,87 @@
+@startuml
+title 课程闪卡与 SM-2 间隔记忆本 · 领域与存储模型
+skinparam classAttributeIconSize 0
+hide empty methods
+
+class Flashcard {
+  id : string
+  deck : string
+  category : 概念 | 公式 | 词汇 | 错题
+  front : string
+  back : string
+  hint : string
+  tag : string
+  createdDate : YYYY-MM-DD (Beijing)
+  repetitions : number
+  intervalDays : 0..3650
+  easeFactor : 1.3..3.5
+  nextReviewDate : YYYY-MM-DD (Beijing)
+  lastReviewedDate : string | null
+  reviewCount : number
+  lapses : number
+}
+
+class FlashcardsState {
+  schemaVersion : 1
+  cards : Flashcard[0..500]
+  updatedAt : YYYY-MM-DD
+}
+
+class FlashcardsStoreSnapshot {
+  status : ready | corrupt | memory-only
+  state : FlashcardsState
+  rawBackup : string | null
+  corruptReason : string | null
+  storageError : string | null
+}
+
+class FlashcardsSummary {
+  todayDate : YYYY-MM-DD
+  totalCards : number
+  dueCount : number
+  overdueCount : number
+  reviewedTodayCount : number
+  newCount : number
+  learningCount : number
+  masteredCount : number
+  masteryRate : 0..100
+  retentionRate : 0..100
+  averageEase : number
+}
+
+class DeckSummary {
+  deck : string
+  totalCards : number
+  dueCount : number
+  masteryRate : 0..100
+  retentionRate : 0..100
+  nextDueDate : string | null
+}
+
+class BulkParseResult {
+  valid : NormalizedFlashcardDraft[]
+  errors : BulkParseError[]
+  totalLines : number
+  ignoredBlankLines : number
+  truncatedByCapacity : number
+}
+
+interface FlashcardsStore {
+  getSnapshot() : FlashcardsStoreSnapshot
+  subscribe(listener) : () => void
+  addCard(input) : StoreActionResult
+  updateCard(id, input) : StoreActionResult
+  deleteCard(id) : StoreActionResult
+  reviewCard(id, rating) : StoreActionResult
+  bulkImportCards(drafts) : StoreActionResult
+  replaceWithImportedState(nextState) : StoreActionResult
+  resetAll() : StoreActionResult
+}
+
+FlashcardsStore --> FlashcardsStoreSnapshot : 稳定引用快照
+FlashcardsStoreSnapshot "1" *-- "1" FlashcardsState : state
+FlashcardsState "1" *-- "0..500" Flashcard : cards
+FlashcardsSummary "1" *-- "0..*" DeckSummary : decks
+FlashcardsSummary ..> Flashcard : 汇总统计
+BulkParseResult ..> FlashcardsStore : 预览确认后批量写入
+@enduml
