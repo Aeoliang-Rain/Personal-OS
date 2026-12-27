@@ -89,6 +89,12 @@ const scheduleKey = course => JSON.stringify([keyText(course.name), keyText(cour
 const exactKey = course => JSON.stringify([keyText(course.name), keyText(course.teacher), keyText(course.location),
   courseOccurrences([course]).map(item => [item.date, item.startTime, item.endTime]).sort((a, b) => a.join('|').localeCompare(b.join('|')))]);
 
+function checkCourseIdentity(existing, candidate) {
+  if (clean(existing.code) && clean(candidate.code) && clean(existing.code) !== clean(candidate.code)) {
+    fail(`课程代码不同（已有 ${existing.code}，候选 ${candidate.code}），请核对代码或排除此行后重新预览`);
+  }
+}
+
 export function buildImportPreview(state, request) {
   if (!request || !Array.isArray(request.rows) || request.rows.length > 300 || !request.config || !['add', 'merge', 'update'].includes(request.strategy)) fail('导入请求无效，单批最多 300 条');
   if (!request.config.confirmed) fail('请先核对学期和节次时间映射');
@@ -108,8 +114,10 @@ export function buildImportPreview(state, request) {
       const origin = course.importSource;
       const imported = request.strategy === 'add' && origin.contentHash && courses.find(item => item.semesterStart === course.semesterStart
         && item.importSource?.contentHash === origin.contentHash && item.importSource?.recordKey === origin.recordKey);
+      if (imported) checkCourseIdentity(imported, course);
       if (imported) { results.push({ id: row.id, status: 'duplicate', messages: ['此文件中的这条安排已导入；如需修改请选择更新策略'], course: imported }); continue; }
       const duplicate = courses.find(item => exactKey(item) === exactKey(course));
+      if (duplicate) checkCourseIdentity(duplicate, course);
       if (duplicate) { results.push({ id: row.id, status: 'duplicate', messages: ['相同教学安排已存在，跳过'], course: duplicate }); continue; }
       let before = null, after = course;
       if (request.strategy === 'update') {
@@ -124,6 +132,7 @@ export function buildImportPreview(state, request) {
       } else if (request.strategy === 'merge') {
         before = courses.find(item => scheduleKey(item) === scheduleKey(course)) ?? null;
         if (before) {
+          checkCourseIdentity(before, course);
           after = { ...before, activeWeeks: [...new Set([...before.activeWeeks, ...course.activeWeeks])].sort((a, b) => a - b) };
           after.weeks = `${after.activeWeeks.join(',')}周`;
           if (JSON.stringify(after.activeWeeks) === JSON.stringify(before.activeWeeks)) {
