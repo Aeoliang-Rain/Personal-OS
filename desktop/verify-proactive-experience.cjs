@@ -201,6 +201,7 @@ function mountSuggestionCenter(initialProps) {
     if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
     if (name === '@/components/ui/button') return { Button: 'Button' };
     if (name === './ProactiveSettings') return { ProactiveSettings: 'ProactiveSettings' };
+    if (name === './SuggestionInsights') return { SuggestionInsights: 'SuggestionInsights' };
     if (name.startsWith('.')) {
       const file = path.resolve(centerDir, name);
       return path.extname(file) ? require(file) : loadTs(`${file}.ts`);
