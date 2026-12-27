@@ -39,10 +39,10 @@ export class ParserQueue {
     while (!this.closed && this.pending.length) {
       const hash = this.pending.shift()!, attempt = this.store.getAttempt(hash);
       if (!attempt || !this.store.start(hash, attempt)) continue;
-      const file = this.getFile(hash);
-      if (!file) continue;
-      this.controller = new AbortController();
       try {
+        const file = this.getFile(hash);
+        if (!file) throw new DocumentParserError('NOT_INDEXED', '文件已不在资料索引中');
+        this.controller = new AbortController();
         const content = await this.execute(file, this.controller.signal);
         if (this.closed) this.store.requeue(hash, attempt);
         else this.store.complete(hash, attempt, content);
