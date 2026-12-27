@@ -5,6 +5,7 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Input } from '@/components/ui/input';
 import type { ToolsCommand, ToolsModel, ToolsSnapshot } from './contracts';
 import type { usePickerSession } from './picker-session';
+import { confirmPickerReset } from './confirm-reset';
 import { pickRandomItem } from './service';
 
 type Props = {
@@ -141,7 +142,10 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
         }}><Plus />新建项目</Button>
       </div>
       <DialogFooter>
-        <Button variant="outline" disabled={disabled} onClick={() => void commit({ type: 'resetPickers' }, () => session.select('lunch'))}>恢复示例</Button>
+        <Button variant="outline" disabled={disabled} onClick={() =>
+          confirmPickerReset(lists.length, message => window.confirm(message), () => {
+            void commit({ type: 'resetPickers' }, () => session.select('lunch'), model.snapshot ?? undefined);
+          })}>恢复示例</Button>
         <Button onClick={draw} disabled={disabled || rolling || !active || active.options.length < 2}>
           {rolling ? <LoaderCircle className="spin" /> : <Dices />}{rolling ? '抽取中' : active ? `抽取“${active.title}”` : '开始抽取'}
         </Button>
