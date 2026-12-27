@@ -215,3 +215,124 @@ void test('only the assigned preview is visible to the authorized role on a prop
   assert.equal((await wrong.run()).type, 'denied');
   assert.equal(wrong.reads.length, 0);
 });
+
+void test('planning replay preserves dialogue across unhandled confirmations and preferences while honoring explicit cancel', async () => {
+  const propose = invoke(call('calendar_propose'));
+  const confirmed = await fixture('planning', [propose], {}, {
+    goal: '帮我安排明天复习60分钟，09:00-12:00',
+    updates: ['好的'],
+  }).run();
+  assert.equal(confirmed.type, 'result');
+  assert.equal(confirmed.proposal.status, 'proposal');
+  assert.equal(confirmed.proposal.input.expectedRevision, 7);
+  assert.equal(confirmed.proposal.input.actions[0].startTime, '09:00');
+  assert.equal(confirmed.proposal.input.actions[0].endTime, '10:00');
+
+  const multiConfirm = await fixture('planning', [propose], {}, {
+    goal: '帮我安排明天复习60分钟，09:00-12:00',
+    updates: ['可以', '同意', 'ok'],
+  }).run();
+  assert.equal(multiConfirm.type, 'result');
+  assert.equal(multiConfirm.proposal.status, 'proposal');
+  assert.equal(multiConfirm.proposal.input.actions[0].startTime, '09:00');
+
+  const withPreference = await fixture('planning', [propose], {}, {
+    goal: '帮我安排明天复习，09:00-12:00',
+    updates: ['不需要避开午休', '60分钟'],
+  }).run();
+  assert.equal(withPreference.type, 'result');
+  assert.equal(withPreference.proposal.status, 'proposal');
+  assert.equal(withPreference.proposal.input.expectedRevision, 7);
+  assert.equal(withPreference.proposal.input.actions[0].startTime, '09:00');
+  assert.equal(withPreference.proposal.input.actions[0].endTime, '10:00');
+
+  const cancelled = await fixture('planning', [propose], {}, {
+    goal: '帮我安排明天复习60分钟，09:00-12:00',
+    updates: ['好的', '取消排期'],
+  }).run();
+  assert.equal(cancelled.type, 'result');
+  assert.equal(cancelled.proposal, undefined);
+  assert.match(cancelled.text, /已结束|没有保存/);
+});
+
+void test('structured task matching handles conversational-keyword titles and disambiguates active copies for completion', async () => {
+  const records = [
+    { ...task, id: 'id-exp', title: '完成实验报告', status: 'inbox' },
+    { ...task, id: 'id-status', title: '更新项目状态', status: 'inbox' },
+    { ...task, id: 'id-report', title: '报告', status: 'inbox' },
+    { ...task, id: 'id-phy-done', title: '物理作业', status: 'done', dueAt: '2029-12-28T15:59:59.000Z' },
+    { ...task, id: 'id-phy-active', title: '物理作业', status: 'inbox', dueAt: '2030-01-05T15:59:59.000Z' },
+  ];
+  const withTasks = items => ({
+    async readContext() {
+      return { calendar, tasks: { ...meta, format: 'records', tasks: items, calendarBlocks: [] } };
+    },
+  });
+
+  for (const title of ['完成实验报告', '更新项目状态', '报告']) {
+    const scenario = fixture('tasks', [invoke(
+      call('tasks_match', { title }),
+      call('tasks_update_proposal', { title, estimatedMinutes: 90 }),
+      call('tasks_complete_proposal', { title }),
+    ), answer], withTasks(records));
+    assert.equal((await scenario.run()).type, 'result');
+    const [matched, updated, completed] = outputs(scenario);
+    assert.equal(matched.reason, 'matched');
+    assert.equal(matched.candidates.total, 1);
+    assert.equal(matched.candidates.items[0].title, title);
+    assert.equal(updated.current.title, title);
+    assert.equal(updated.proposed.estimatedMinutes, 90);
+    assert.equal(updated.saved, false);
+    assert.equal(completed.current.title, title);
+    assert.equal(completed.proposed.status, 'done');
+    assert.equal(completed.saved, false);
+  }
+
+  const disambiguated = fixture('tasks', [invoke(
+    call('tasks_match', { title: '物理作业' }),
+    call('tasks_complete_proposal', { title: '物理作业' }),
+    call('tasks_match', { title: '作业' }, 'missing-generic'),
+  ), answer], withTasks(records));
+  assert.equal((await disambiguated.run()).type, 'result');
+  const [matchBoth, completeActive, missingGeneric] = outputs(disambiguated);
+  assert.equal(matchBoth.reason, 'ambiguous');
+  assert.equal(matchBoth.candidates.total, 2);
+  assert.equal(completeActive.current.title, '物理作业');
+  assert.equal(completeActive.current.status, 'inbox');
+  assert.equal(completeActive.current.dueAt, '2030-01-05T15:59:59.000Z');
+  assert.equal(completeActive.proposed.status, 'done');
+  assert.equal(completeActive.saved, false);
+  assert.equal(missingGeneric.reason, 'missing');
+  assert.equal(missingGeneric.candidates.total, 0);
+
+  const cancelledPair = [
+    { ...task, id: 'id-phy-cancelled', title: '物理作业', status: 'cancelled' },
+    { ...task, id: 'id-phy-ready', title: '物理作业', status: 'ready' },
+  ];
+  const completeReady = fixture('tasks', [invoke(call('tasks_complete_proposal', { title: '物理作业' })), answer], withTasks(cancelledPair));
+  assert.equal((await completeReady.run()).type, 'result');
+  assert.equal(outputs(completeReady)[0].current.status, 'ready');
+  assert.equal(outputs(completeReady)[0].proposed.status, 'done');
+
+  const twoActive = [
+    { ...task, id: 'id-phy-active-1', title: '物理作业', status: 'inbox', dueAt: '2030-01-05T15:59:59.000Z' },
+    { ...task, id: 'id-phy-active-2', title: '物理作业', status: 'ready', dueAt: '2030-01-06T15:59:59.000Z' },
+  ];
+  const stillAmbiguous = fixture('tasks', [invoke(call('tasks_complete_proposal', { title: '物理作业' })), answer], withTasks(twoActive));
+  assert.equal((await stillAmbiguous.run()).type, 'result');
+  const [ambiguous] = outputs(stillAmbiguous);
+  assert.equal(ambiguous.reason, 'ambiguous');
+  assert.equal(ambiguous.candidates.total, 2);
+  assert.equal(ambiguous.proposed, undefined);
+
+  const twoActiveOneDone = [
+    ...twoActive,
+    { ...task, id: 'id-phy-done-2', title: '物理作业', status: 'done', dueAt: '2029-12-28T15:59:59.000Z' },
+  ];
+  const mixedAmbiguous = fixture('tasks', [invoke(call('tasks_complete_proposal', { title: '物理作业' })), answer], withTasks(twoActiveOneDone));
+  assert.equal((await mixedAmbiguous.run()).type, 'result');
+  const [mixed] = outputs(mixedAmbiguous);
+  assert.equal(mixed.reason, 'ambiguous');
+  assert.equal(mixed.candidates.total, 2);
+  assert.equal(mixed.proposed, undefined);
+});
