@@ -12,9 +12,12 @@ export async function parsePptx(data: Uint8Array, fallbackTitle: string): Promis
     const attrs = attributes(slide);
     const reference = attrs['@_r:id'] ?? Object.entries(attrs).find(([key]) => key.startsWith('@_') && key.includes(':') && key.endsWith(':id'))?.[1];
     const relationship = relationships.find(item => attribute(item, 'Id') === reference);
-    if (!relationship || attribute(relationship, 'TargetMode') === 'External') throw new DocumentParserError('INVALID_DOCUMENT', '幻灯片关系无效');
+    if (!relationship || /^external$/i.test((attribute(relationship, 'TargetMode') || '').trim())) {
+      throw new DocumentParserError('INVALID_DOCUMENT', '幻灯片关系无效');
+    }
     const target = attribute(relationship, 'Target') || '';
-    const filename = target.startsWith('/') ? target.slice(1) : path.posix.normalize(path.posix.join('ppt', target));
+    const raw = target.replace(/\\/g, '/');
+    const filename = path.posix.normalize(raw.startsWith('/') ? raw.slice(1) : path.posix.join('ppt', raw));
     if (!/^ppt\/slides\/[^/]+\.xml$/.test(filename)) throw new DocumentParserError('INVALID_DOCUMENT', '幻灯片路径无效');
     const tree = xml(archive, filename);
     return { pageNumber: index + 1, text: findElements(tree, 'p').map(paragraphText).join('\n') };
