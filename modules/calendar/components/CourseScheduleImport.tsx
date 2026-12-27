@@ -5,7 +5,7 @@ import { FileUp, Plus, Sparkles, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { DEFAULT_PERIOD_MAP, parseDay, parseWeekList } from '../import/domain.mjs';
+import { DEFAULT_PERIOD_MAP, importedCourseDate, parseDay, parseWeekList } from '../import/domain.mjs';
 import { SEMESTER_START } from '../domain.mjs';
 import type { CourseImportApi, ImportConfig, ImportJob, ImportPage, ImportPreview, ImportRequest, ImportRow, ImportedCourse } from '../import/types';
 import './course-schedule-import.css';
@@ -143,8 +143,10 @@ export function CourseScheduleImport({ api, courses, busy, onPreview, onConfirm,
           const result = preview?.results.find(item => item.id === row.id), course = result?.course;
           if (course && !course.activeWeeks.includes(week)) return null;
           if (!course) { try { if (!parseWeekList(row.weeksText || config.defaultWeeks).includes(week)) return null; } catch { /* Incomplete candidates remain visible for correction. */ } }
-          const conflict = course && preview?.conflicts.some(item => item.courseId === course.id);
-          return <button key={row.id} disabled={locked} className={`import-course ${row.id === selectedId ? 'chosen' : ''} ${!row.selected ? 'excluded' : ''} ${result?.status === 'invalid' || conflict ? 'issue' : ''}`} onClick={() => setSelectedId(row.id)}><strong>{row.name || '待补课程名称'}</strong><span>第 {row.startPeriod || '?'}–{row.endPeriod || '?'} 节</span><small>{course?.time || row.weeksText || '教学周待核对'}</small><small>{row.location || '教室待核对'}</small>{result && <em>{conflict ? '时间冲突' : result.status === 'duplicate' ? '重复 · 将跳过' : result.status === 'invalid' ? '待修正' : '已校验'}</em>}</button>;
+          const dayOfClass = course && importedCourseDate(course, week);
+          const conflicts = preview?.conflicts.filter(item => item.courseId === course?.id) ?? [];
+          const conflict = conflicts.some(item => item.date === dayOfClass);
+          return <button key={row.id} disabled={locked} className={`import-course ${row.id === selectedId ? 'chosen' : ''} ${!row.selected ? 'excluded' : ''} ${result?.status === 'invalid' || conflict ? 'issue' : ''}`} onClick={() => setSelectedId(row.id)}><strong>{row.name || '待补课程名称'}</strong><span>第 {row.startPeriod || '?'}–{row.endPeriod || '?'} 节</span><small>{course?.time || row.weeksText || '教学周待核对'}</small><small>{row.location || '教室待核对'}</small>{result && <em>{conflict ? '时间冲突' : result.status === 'duplicate' ? '重复 · 将跳过' : result.status === 'invalid' ? '待修正' : conflicts.length ? '本周无冲突 · 其他周见最终清单' : '本周无冲突'}</em>}</button>;
         })}</section>)}</section>
         <div className="import-edit-layout"><section className="import-row-list" aria-label="候选课程列表">{rows.map((row, index) => <button key={row.id} disabled={locked} className={row.id === selectedId ? 'chosen' : ''} onClick={() => setSelectedId(row.id)}><b>{index + 1}. {row.name || '未命名课程'}</b><small>{row.selected ? '选中' : '排除'} · {row.source.file} · {row.source.sheet || `页 ${row.source.page || 1}`} / 行 {row.source.row || '—'}</small>{preview?.results.find(item => item.id === row.id)?.messages.map(message => <small className="import-error" key={message}>{message}</small>)}</button>)}</section>
           {selected && <section className="import-row-editor" aria-label="编辑候选课程"><div className="import-heading"><strong>核对教学安排</strong><label className="import-check"><input aria-label="导入此条" type="checkbox" checked={selected.selected} disabled={locked} onChange={event => edit({ selected: event.target.checked })} />导入此条</label></div>
