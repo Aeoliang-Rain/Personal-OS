@@ -19,7 +19,6 @@ import {
   summarizeProposalDraft,
   type ProposalShiftDelta,
 } from './proposal-transform';
-import './plan-proposal-cards.css';
 
 type Props = {
   actions: PlanAction[];
