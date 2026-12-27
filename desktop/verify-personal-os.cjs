@@ -11,6 +11,8 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
   const dbPath = path.join(root, 'qishi-personal-os.sqlite');
   let store;
   let reopened;
+  let integrityStore;
+  let integrityReopened;
   try {
     const legacy = {
       tasks: [{ id: 'task-1', title: '复习', status: 'scheduled', scheduledEventId: 'event-1' }],
@@ -76,6 +78,78 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
     assert.equal(copy.readState().events.length, 3);
     assert.equal(copy.listReviews().length, 1);
     copy.close();
+
+    // Regression: single running session enforced on resume, truthful start replay, and rest blocks excluded from missingExecutionData
+    const integrityDbPath = path.join(root, 'focus-integrity.sqlite');
+    const integrityLegacyPath = path.join(root, 'focus-integrity-legacy.json');
+    integrityStore = await new PersonalOsStore(integrityDbPath).open(integrityLegacyPath, {});
+    const s1 = integrityStore.recordSession({ type: 'start', id: 'focus-s1' }, new Date('2026-09-25T02:00:00Z'));
+    assert.deepEqual(s1, { id: 'focus-s1', status: 'running', activeSeconds: 0, startedAt: '2026-09-25T02:00:00.000Z', endedAt: null });
+    assert.deepEqual(
+      integrityStore.recordSession({ type: 'start', id: 'focus-s1' }, new Date('2026-09-25T02:00:30Z')),
+      s1,
+    );
+    const s1Paused = integrityStore.recordSession({ type: 'pause', sessionId: 'focus-s1' }, new Date('2026-09-25T02:05:00Z'));
+    assert.equal(s1Paused.activeSeconds, 300);
+    assert.deepEqual(
+      integrityStore.recordSession({ type: 'start', id: 'focus-s1' }, new Date('2026-09-25T02:05:30Z')),
+      { id: 'focus-s1', status: 'paused', activeSeconds: 300, startedAt: '2026-09-25T02:00:00.000Z', endedAt: null },
+    );
+    integrityStore.recordSession({ type: 'start', id: 'focus-s2' }, new Date('2026-09-25T02:06:00Z'));
+    assert.throws(
+      () => integrityStore.recordSession({ type: 'resume', sessionId: 'focus-s1' }, new Date('2026-09-25T02:07:00Z')),
+      /已有正在进行的专注/,
+    );
+    const afterRejectedResume = integrityStore.listModels().activitySessions;
+    assert.equal(afterRejectedResume.filter((item) => item.status === 'running').length, 1);
+    assert.equal(afterRejectedResume.find((item) => item.id === 'focus-s1').status, 'paused');
+    const s2Done = integrityStore.recordSession({ type: 'finish', sessionId: 'focus-s2' }, new Date('2026-09-25T02:16:00Z'));
+    assert.equal(s2Done.activeSeconds, 600);
+    const s1Resumed = integrityStore.recordSession({ type: 'resume', sessionId: 'focus-s1' }, new Date('2026-09-25T02:17:00Z'));
+    assert.equal(s1Resumed.status, 'running');
+    const s1Done = integrityStore.recordSession({ type: 'finish', sessionId: 'focus-s1' }, new Date('2026-09-25T02:22:00Z'));
+    assert.equal(s1Done.activeSeconds, 600);
+    assert.equal(integrityStore.factsForDay('2026-09-25').focusSeconds, 1200);
+    assert.deepEqual(
+      integrityStore.recordSession({ type: 'start', id: 'focus-s1' }, new Date('2026-09-25T02:25:00Z')),
+      { id: 'focus-s1', status: 'completed', activeSeconds: 600, startedAt: '2026-09-25T02:00:00.000Z', endedAt: '2026-09-25T02:22:00.000Z' },
+    );
+    integrityStore.recordSession({ type: 'start', id: 'focus-s3' }, new Date('2026-09-25T03:00:00Z'));
+    assert.deepEqual(
+      integrityStore.recordSession({ type: 'start', id: 'focus-s1' }, new Date('2026-09-25T03:01:00Z')),
+      { id: 'focus-s1', status: 'completed', activeSeconds: 600, startedAt: '2026-09-25T02:00:00.000Z', endedAt: '2026-09-25T02:22:00.000Z' },
+    );
+    integrityStore.recordSession({ type: 'cancel', sessionId: 'focus-s3' }, new Date('2026-09-25T03:02:00Z'));
+    assert.deepEqual(
+      integrityStore.recordSession({ type: 'start', id: 'focus-s3' }, new Date('2026-09-25T03:03:00Z')),
+      { id: 'focus-s3', status: 'cancelled', activeSeconds: 120, startedAt: '2026-09-25T03:00:00.000Z', endedAt: '2026-09-25T03:02:00.000Z' },
+    );
+    integrityStore.recordSession({ type: 'start', id: 'focus-s4' }, new Date('2026-09-25T04:00:00Z'));
+    integrityStore.recordSession({ type: 'pause', sessionId: 'focus-s4' }, new Date('2026-09-25T04:01:00Z'));
+    integrityReopened = await new PersonalOsStore(integrityDbPath).open(integrityLegacyPath, {});
+    assert.deepEqual(
+      integrityReopened.recordSession({ type: 'start', id: 'focus-s4' }, new Date('2026-09-25T04:05:00Z')),
+      { id: 'focus-s4', status: 'interrupted', activeSeconds: 60, startedAt: '2026-09-25T04:00:00.000Z', endedAt: null },
+    );
+    integrityReopened.savePatch({
+      events: [
+        { id: 'rest-only', title: '午休', date: '2026-09-27', startTime: '12:00', endTime: '12:30', completed: true, isRest: true },
+        { id: 'rest-mixed', title: '休息', date: '2026-09-26', startTime: '12:00', endTime: '12:30', completed: true, isRest: true },
+        { id: 'work-missing', title: '阅读', date: '2026-09-26', startTime: '14:00', endTime: '15:00', completed: true },
+        { id: 'work-tracked', title: '编码', date: '2026-09-26', startTime: '15:30', endTime: '16:30', completed: true },
+        { id: 'work-open', title: '预习', date: '2026-09-26', startTime: '17:00', endTime: '18:00', completed: false },
+      ],
+    });
+    integrityReopened.recordSession({ type: 'start', id: 'focus-work-tracked', blockId: 'work-tracked' }, new Date('2026-09-26T07:30:00Z'));
+    integrityReopened.recordSession({ type: 'finish', sessionId: 'focus-work-tracked' }, new Date('2026-09-26T08:00:00Z'));
+    const restOnlyFacts = integrityReopened.factsForDay('2026-09-27');
+    assert.equal(restOnlyFacts.completedBlocks, 0);
+    assert.equal(restOnlyFacts.missingExecutionData, 0);
+    assert.equal(integrityReopened.reviewDay('2026-09-27', '休息日').facts.missingExecutionData, 0);
+    const mixedDayFacts = integrityReopened.factsForDay('2026-09-26');
+    assert.equal(mixedDayFacts.completedBlocks, 2);
+    assert.equal(mixedDayFacts.missingExecutionData, 1);
+
     for (const filename of ['package.json', 'desktop/package.json']) {
       const manifest = JSON.parse(await fs.readFile(path.join(__dirname, '..', filename), 'utf8'));
       assert(manifest.build.files.some(item =>
@@ -84,6 +158,8 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
     }
     console.log('PASS: SQLite migration, backup, rollback, linked blocks, proposal revision, focus segments, review and reopen');
   } finally {
+    integrityReopened?.close();
+    integrityStore?.close();
     reopened?.close();
     store?.close();
     assert(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep), 'Unsafe cleanup');
