@@ -38,6 +38,25 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   const single = buildImportPreview(empty, request([row('single', { startPeriod: 2, endPeriod: 2 })], 'add', { ...config, periodMap: '2 09:15-10:00' }));
   assert.equal(single.courses[0].time, '09:15–10:00');
   pass('odd/even and disjoint teaching weeks; weekday aliases; missing fields and exact period mapping without guessed times');
+  for (const protoKey of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', '周constructor', '星期__proto__', 'CONSTRUCTOR']) {
+    assert.equal(parseDay(protoKey), null);
+  }
+  const mixedProtoPreview = buildImportPreview(empty, request([
+    row('proto-ctor', { day: 'constructor' }),
+    row('proto-dunder', { day: '__proto__' }),
+    row('valid-sibling', { day: 3, name: 'Valid course' }),
+  ]));
+  assert.equal(mixedProtoPreview.valid, false);
+  assert.equal(mixedProtoPreview.results.length, 3);
+  assert.equal(mixedProtoPreview.results[0].status, 'invalid');
+  assert.match(mixedProtoPreview.results[0].messages[0], /星期/);
+  assert.equal(mixedProtoPreview.results[1].status, 'invalid');
+  assert.match(mixedProtoPreview.results[1].messages[0], /星期/);
+  assert.equal(mixedProtoPreview.results[2].status, 'ready');
+  assert.equal(mixedProtoPreview.changes.length, 1);
+  assert.equal(mixedProtoPreview.changes[0].after.name, 'Valid course');
+  assert.equal(mixedProtoPreview.courses.length, 1);
+  pass('parseDay rejects Object.prototype keys and malformed day rows do not crash valid siblings in buildImportPreview');
 
   const table = parseTable({ rows: [['课程', '教师', '星期', '节次', '教室', '周次'], ['合成课程', '测试教师', '1,3', '1-2', 'A', '1-8'], ['', '', '', '', 'B', '9-16']],
     merges: [{ s: { r: 1, c: 0 }, e: { r: 2, c: 0 } }, { s: { r: 1, c: 1 }, e: { r: 2, c: 1 } }, { s: { r: 1, c: 2 }, e: { r: 2, c: 2 } }, { s: { r: 1, c: 3 }, e: { r: 2, c: 3 } }], source: { file: 'fixture.xlsx' } });
