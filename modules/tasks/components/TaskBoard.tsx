@@ -215,7 +215,11 @@ export function TaskBoard({
             aria-label="所属课程"
             value={courseKey}
             onChange={(event) => {
-              setCourseKey(event.target.value);
+              const next = event.target.value;
+              setCourseKey(next);
+              // Drop the inferred course label only from this local draft. The original
+              // task remains intact on cancel, including any verified knowledgeSource.
+              if (!next && editing?.courseKey) setEditing({ ...editing, source: '' });
               change();
             }}
           >
