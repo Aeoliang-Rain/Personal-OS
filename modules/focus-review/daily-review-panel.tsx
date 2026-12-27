@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { requestAiJson } from '../../shared/ai-provider/ai-json';
 import type { DailyReviewFacts, DailyReviewRecord } from '@/lib/personal-os-model';
+import { WeeklyReview } from './weekly-review';
 import { Button } from '@/components/ui/button';
 
 type Facts = DailyReviewFacts;
@@ -52,6 +53,7 @@ export function DailyReviewPanel({ today, desktop, ai }: { today: string; deskto
     <div className="daily-review-heading"><div><small>Personal OS · 执行事实</small><h2>每日复盘</h2><p>统计来自已保存的任务、日程和专注记录。缺少执行记录的安排会单独标明。</p></div><label>复盘日期 <input aria-label="复盘日期" type="date" value={date} max={today} onChange={(event) => setDate(event.target.value)} /></label></div>
     <Button onClick={() => void generate()} disabled={!desktop || busy}>{busy ? '正在生成…' : '生成今日复盘'}</Button>
     {!desktop && <p>桌面版启用 SQLite 后可生成复盘。</p>}
+    {desktop && <WeeklyReview key={date} date={date} read={desktop.previewDailyReview} />}
     {message && <output>{message}</output>}
     {facts && <div className="daily-review-stats"><div><b>{facts.scheduledBlocks}</b><span>计划时间块</span></div><div><b>{facts.completedBlocks}</b><span>标记完成</span></div><div><b>{Math.floor(facts.focusSeconds / 60)}</b><span>已记录专注分钟</span></div><div><b>{facts.missingExecutionData}</b><span>缺少执行记录</span></div></div>}
     {facts && <p>{facts.planSource === 'snapshot' ? '计划统计依据当天首次打开时保存的快照。' : '缺少当天计划快照，计划统计由当前记录重建。'}{facts.addedBlocks > 0 ? ` 快照后新增 ${facts.addedBlocks} 项。` : ''}</p>}
