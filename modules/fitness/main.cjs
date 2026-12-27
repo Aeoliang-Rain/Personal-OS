@@ -1,3 +1,38 @@
+const MAX_WORKOUT_MINUTES = 360;
+const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+  && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
+  && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+const validTime = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+const shiftDate = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+
+function reconciledDuration(event, fallback) {
+  let elapsedMs = NaN;
+  if (typeof event.startAt === 'string' && typeof event.endAt === 'string') {
+    const start = Date.parse(event.startAt);
+    const end = Date.parse(event.endAt);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) elapsedMs = end - start;
+  }
+  if (!Number.isFinite(elapsedMs) && validDate(event.date) && validTime(event.startTime) && validTime(event.endTime)) {
+    const rollover = event.endTime === '00:00' && event.startTime !== '00:00' && (!event.endDate || event.endDate === event.date);
+    const endDate = rollover ? shiftDate(event.date, 1) : (event.endDate || event.date);
+    if (validDate(endDate)) {
+      const start = Date.parse(`${event.date}T${event.startTime}:00+08:00`);
+      const end = Date.parse(`${endDate}T${event.endTime}:00+08:00`);
+      if (Number.isFinite(start) && Number.isFinite(end)) elapsedMs = end - start;
+    }
+  }
+  const minutes = Math.round(elapsedMs / 60000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return fallback;
+  return Math.min(MAX_WORKOUT_MINUTES, Math.max(1, minutes));
+}
+
+function reconciledTitle(rawTitle, fallback) {
+  const stripped = typeof rawTitle === 'string'
+    ? rawTitle.trim().replace(/^健身\s*·\s*/, '').trim().slice(0, 200).trim()
+    : '';
+  return stripped || fallback;
+}
+
 // Called only inside the Calendar transaction for the events that actually changed.
 function reconcileScheduledTraining(workouts, changes) {
   return workouts.map(workout => {
@@ -14,9 +49,13 @@ function reconcileScheduledTraining(workouts, changes) {
     }
     const status = workout.status || (workout.completed ? 'completed' : 'planned');
     if (workout.recordKind === 'actual' || status === 'completed' || status === 'partial') return workout;
-    const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
-    return { ...workout, date: event.date, startTime: event.startTime,
-      duration: minutes(event.endTime) - minutes(event.startTime), title: event.title.replace(/^健身\s*·\s*/, '') };
+    return {
+      ...workout,
+      date: validDate(event.date) ? event.date : workout.date,
+      startTime: validTime(event.startTime) ? event.startTime : workout.startTime,
+      duration: reconciledDuration(event, workout.duration),
+      title: reconciledTitle(event.title, workout.title),
+    };
   });
 }
 function assertFitnessWrite(patch, previous) {

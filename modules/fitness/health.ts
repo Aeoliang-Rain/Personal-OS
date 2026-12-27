@@ -662,9 +662,57 @@ export function finishWorkout(
     notes: feedback.notes,
   };
 }
+const MAX_WORKOUT_MINUTES = 360;
+const validClockTime = (value: unknown): value is string =>
+  typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+type ReconcilableBlock = ScheduleBlock & { startAt?: string; endAt?: string };
+
+function reconciledDuration(event: ReconcilableBlock, fallback: number) {
+  let elapsedMs = Number.NaN;
+  if (typeof event.startAt === 'string' && typeof event.endAt === 'string') {
+    const start = Date.parse(event.startAt);
+    const end = Date.parse(event.endAt);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start)
+      elapsedMs = end - start;
+  }
+  if (
+    !Number.isFinite(elapsedMs) &&
+    typeof event.date === 'string' &&
+    validDate(event.date) &&
+    validClockTime(event.startTime) &&
+    validClockTime(event.endTime)
+  ) {
+    const rollover =
+      event.endTime === '00:00' &&
+      event.startTime !== '00:00' &&
+      (!event.endDate || event.endDate === event.date);
+    const endDate = rollover
+      ? shiftDate(event.date, 1)
+      : event.endDate || event.date;
+    if (typeof endDate === 'string' && validDate(endDate)) {
+      const start = Date.parse(`${event.date}T${event.startTime}:00+08:00`);
+      const end = Date.parse(`${endDate}T${event.endTime}:00+08:00`);
+      if (Number.isFinite(start) && Number.isFinite(end))
+        elapsedMs = end - start;
+    }
+  }
+  const minutes = Math.round(elapsedMs / 60000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return fallback;
+  return Math.min(MAX_WORKOUT_MINUTES, Math.max(1, minutes));
+}
+
+function reconciledTitle(rawTitle: unknown, fallback: string) {
+  const stripped =
+    typeof rawTitle === 'string'
+      ? rawTitle.trim().replace(/^健身\s*·\s*/, '').trim().slice(0, 200).trim()
+      : '';
+  return stripped || fallback;
+}
+
 export function reconcileWorkouts(
   workouts: WorkoutSession[],
-  events: ScheduleBlock[],
+  events: ReconcilableBlock[],
 ) {
   return workouts.map((raw) => {
     const workout = normalizeWorkout(raw);
@@ -678,10 +726,15 @@ export function reconcileWorkouts(
     const status = workoutStatus(workout);
     return {
       ...workout,
-      date: event.date,
-      startTime: event.startTime,
-      duration: toMinutes(event.endTime) - toMinutes(event.startTime),
-      title: event.title.replace(/^健身\s*·\s*/, ''),
+      date:
+        typeof event.date === 'string' && validDate(event.date)
+          ? event.date
+          : workout.date,
+      startTime: validClockTime(event.startTime)
+        ? event.startTime
+        : workout.startTime,
+      duration: reconciledDuration(event, workout.duration),
+      title: reconciledTitle(event.title, workout.title),
       status,
       completed: status === 'completed',
     };
