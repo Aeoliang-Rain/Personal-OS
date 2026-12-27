@@ -60,7 +60,7 @@ import { defaultNutritionGoals, type NutritionGoals, type MealRecord } from '@/m
 import { ImportantDatesSlot, MilestoneManager, PickerManager, importantDatesNavigation, pickerNavigation } from '@/application/composition/renderer';
 import { readLegacyImportantDates } from '@/application/composition/legacy-important-dates';
 import { changeTaskCompletion, homeworkDeadlines, isHomeworkTask, saveTask, unlinkRemovedSchedule } from '@/modules/tasks';
-import { customStart, customTime, courseMaterialKey, timeMinutes, formatMinutes, dayNames, getCourseCatalog, prepareEvent, selectCoursesForWeek, type CalendarEvent as CustomEvent, type CalendarTone as Tone, type Course, type EventDraft, type CourseReview as PostClassReview } from '@/modules/calendar';
+import { courseReviewDraft, replaceCourseReview, customStart, customTime, courseMaterialKey, timeMinutes, formatMinutes, dayNames, getCourseCatalog, prepareEvent, selectCoursesForWeek, type CalendarEvent as CustomEvent, type CalendarTone as Tone, type Course, type EventDraft, type CourseReview as PostClassReview } from '@/modules/calendar';
 import {
   createLocalToolsPort, makeToolRequest, normalizePicker, requireToolResult, usePickerSession, useToolsModel,
   type CountdownItem, type ImportantDate as Milestone, type PickerList, type ToolsPort, type ToolsRequest, type ToolsResult, type ToolsSnapshot,
@@ -351,7 +351,7 @@ export default function Home() {
   const [healthData, setHealthData] = useState<HealthData>(() => structuredClone(defaultHealth));
   const [healthWorkoutId, setHealthWorkoutId] = useState<string | undefined>();
   const [pendingReviewCourse, setPendingReviewCourse] = useState<Course | null>(null);
-  const [reviewForm, setReviewForm] = useState({ summary: '', tasks: '' });
+  const [reviewForm, setReviewForm] = useState({ date: '', summary: '', tasks: '' });
   const [aiSchedulingTaskId, setAiSchedulingTaskId] = useState<string | null>(null);
   const [nutritionGoals, setNutritionGoals] = useState<NutritionGoals>(defaultNutritionGoals);
   const [importText, setImportText] = useState('');
@@ -526,7 +526,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
       remindedCourseKeys.current.add(key);
       try { localStorage.setItem('qishi-review-reminded-' + key, '1'); } catch { showNotice('课后提醒状态保存失败，重启后可能再次提醒'); }
       setPendingReviewCourse(ended);
-      setReviewForm({ summary: '', tasks: '' });
+      setReviewForm(courseReviewDraft(reviews, ended.id, todayIso));
       setModal('post-class');
       if (window.qishiDesktop) void window.qishiDesktop.notify('该做课后总结了', `${ended.name} 已结束，记录要点和课后任务吧。`).catch(() => showNotice('系统通知发送失败，请在应用内查看课后总结'));
     }, 0);
@@ -1200,19 +1200,18 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
   });
   const { mealForm, setMealForm, nutritionBusy } = nutrition;
 
-  const openPostClassReview = (course: Course) => {
+  const openPostClassReview = (course: Course, date: string) => {
     setPendingReviewCourse(course);
-    const existing = reviews.find((review) => review.courseId === course.id && review.date === todayIso);
-    setReviewForm({ summary: existing?.summary ?? '', tasks: '' });
+    setReviewForm(courseReviewDraft(reviews, course.id, date));
     setModal('post-class');
   };
 
   const savePostClassReview = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!pendingReviewCourse) return;
+    if (!pendingReviewCourse || !reviewForm.date) return;
     const taskLines = reviewForm.tasks.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const review: PostClassReview = { id: createRecordId('review'), courseId: pendingReviewCourse.id, courseName: pendingReviewCourse.name, date: todayIso, summary: reviewForm.summary.trim(), createdAt: new Date().toISOString() };
-    const nextReviews = [...reviews.filter(item => !(item.courseId === review.courseId && item.date === review.date)), review];
+    const review: PostClassReview = { id: createRecordId('review'), courseId: pendingReviewCourse.id, courseName: pendingReviewCourse.name, date: reviewForm.date, summary: reviewForm.summary.trim(), createdAt: new Date().toISOString() };
+    const nextReviews = replaceCourseReview(reviews, review);
     const tasks = taskLines.length ? [...studyTasks, ...taskLines.map(title => ({
       id: createRecordId('task'), title, note: reviewForm.summary.trim(), source: pendingReviewCourse.name,
       courseKey: courseMaterialKey(pendingReviewCourse), status: 'inbox' as const, createdAt: new Date().toISOString(),
@@ -1225,7 +1224,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
     setReviews(nextReviews);
     if (tasks) setStudyTasks(tasks);
     setPendingReviewCourse(null);
-    setReviewForm({ summary: '', tasks: '' });
+    setReviewForm({ date: '', summary: '', tasks: '' });
     setModal(null);
     showNotice(taskLines.length ? `总结已保存，${taskLines.length} 项任务进入待办` : '课后总结已保存');
   };
@@ -2090,7 +2089,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
         {shownModal === 'course' && selectedCourse && <DialogContent className="qishi-dialog course-dialog">
           <DialogHeader><div className={`detail-icon ${selectedCourse.tone}`}><CalendarDays /></div><DialogTitle>{selectedCourse.name}</DialogTitle><DialogDescription>{selectedCourse.code}</DialogDescription></DialogHeader>
           <div className="detail-grid"><span><Clock3 />上课时间<b>{dayNames[selectedCourse.day - 1]} · {selectedCourse.time}</b></span><span><MapPin />上课地点<b>{selectedCourse.location}</b></span><span><CircleUserRound />授课教师<b>{selectedCourse.teacher}</b></span><span><RotateCcw />教学周次<b>{selectedCourse.weeks}</b></span></div>
-          <Button variant="outline" onClick={() => openCourseLibrary(courseMaterialKey(selectedCourse), selectedCourse.name)}><Archive />打开课程资料库</Button><section className="post-class-entry"><ClipboardCheck /><span><strong>课后总结与任务</strong><small>记录本节要点，未完成任务会进入待办箱，再由 AI 帮你排期。</small></span><Button size="sm" variant="outline" onClick={() => openPostClassReview(selectedCourse)}>记录总结</Button></section>
+          <Button variant="outline" onClick={() => openCourseLibrary(courseMaterialKey(selectedCourse), selectedCourse.name)}><Archive />打开课程资料库</Button><section className="post-class-entry"><ClipboardCheck /><span><strong>课后总结与任务</strong><small>记录本节要点，未完成任务会进入待办箱，再由 AI 帮你排期。</small></span><Button size="sm" variant="outline" onClick={() => openPostClassReview(selectedCourse, courseDate)}>记录总结</Button></section>
           <p className="course-attendance">{holidayForCourse(annotations, courseDate, selectedCourse.id) ? `${courseDate} · 课程记录保留 · 假期不出席` : `${courseDate} · 固定课程记录`}</p><p className="source-note">课程信息根据你提供的学生课表录入。特殊晚课结束时间请以任课教师通知为准。</p>
           <DialogFooter><Button variant="outline" onClick={() => setModal(null)}>关闭</Button><Button variant="outline" onClick={() => openBatchCourseEdit(selectedCourse)}><Layers3 />批量修正</Button><Button variant="outline" onClick={() => setModal('holidays')}>假期与出席</Button><Button onClick={() => openAiWithPrompt(`帮我分析${selectedCourse.name}前后的可用时间`)}><Sparkles />问问 AI</Button></DialogFooter>
         </DialogContent>}
@@ -2107,7 +2106,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
 
         {shownModal === 'post-class' && pendingReviewCourse && <DialogContent className="qishi-dialog post-class-dialog">
           <form onSubmit={savePostClassReview}>
-            <DialogHeader><div className="detail-icon batch"><ClipboardCheck /></div><DialogTitle>{pendingReviewCourse.name} · 课后小结</DialogTitle><DialogDescription>用一分钟收束本节课。任务每行填写一项，会自动进入待办箱。</DialogDescription></DialogHeader>
+            <DialogHeader><div className="detail-icon batch"><ClipboardCheck /></div><DialogTitle>{pendingReviewCourse.name} · {reviewForm.date} 课后小结</DialogTitle><DialogDescription>用一分钟收束本节课。任务每行填写一项，会自动进入待办箱。</DialogDescription></DialogHeader>
             <div className="form-stack"><label>这节课的核心内容<Textarea autoFocus value={reviewForm.summary} onChange={(event) => setReviewForm({ ...reviewForm, summary: event.target.value })} placeholder="例如：掌握了 PN 结的平衡状态，漂移与扩散关系仍需复习" /></label><label>课后任务<Textarea value={reviewForm.tasks} onChange={(event) => setReviewForm({ ...reviewForm, tasks: event.target.value })} placeholder={'每行一项，例如：\n整理课堂公式\n完成教材第 2 章习题'} /></label></div>
             <DialogFooter><Button type="button" variant="outline" onClick={() => { setPendingReviewCourse(null); setModal(null); }}>稍后再写</Button><Button type="submit"><Check />保存总结</Button></DialogFooter>
           </form>
