@@ -1,0 +1,67 @@
+@startuml
+title 课程平时分与期末保分 · 领域模型与存储边界
+skinparam classAttributeIconSize 0
+hide empty methods
+
+class CourseGradeRecord {
+  id : string
+  name : string
+  semester : string?
+  targetScore : number?
+  note : string?
+}
+
+class RubricItem {
+  id : string
+  label : string
+  weightPct : number (0..100]
+  maxScore : number (0..1000]
+  score : number? [0..maxScore]
+  isFinal : boolean?
+}
+
+class CourseRubricEvaluation {
+  status : invalid_weights / not_started / in_progress / completed
+  totalWeightPct : number
+  earnedWeightedScore : number
+  gradedWeightPct : number
+  remainingWeightPct : number
+  guaranteedFloor : number
+  maxCeiling : number
+  finalScore : number?
+}
+
+class TargetLadderEntry {
+  targetScore : number
+  label : string
+  status : achieved / reachable / impossible / invalid_weights
+  requiredPctOnRemaining : number?
+  requiredRawScore : number?
+  requiredRawMaxScore : number?
+  shortfall : number
+}
+
+class CourseGradesStoreState {
+  courses : CourseGradeRecord[]
+  persistent : boolean
+  corruptStorageDetected : boolean
+  storageWarning : string?
+}
+
+interface CourseGradesStore {
+  getSnapshot() : CourseGradesStoreState
+  getServerSnapshot() : CourseGradesStoreState
+  subscribe(listener) : unsubscribe
+  addCourse(course) : StoreMutationResult
+  updateCourse(course) : StoreMutationResult
+  deleteCourse(courseId) : StoreMutationResult
+  replaceCourses(courses) : StoreMutationResult
+  clearAll() : StoreMutationResult
+}
+
+CourseGradeRecord "1" *-- "1..20" RubricItem : rubric
+CourseGradesStoreState "1" *-- "0..50" CourseGradeRecord : courses
+CourseGradesStore ..> CourseGradesStoreState : 管理快照
+CourseRubricEvaluation ..> CourseGradeRecord : 评估
+CourseRubricEvaluation "1" *-- "*" TargetLadderEntry : targetLadder
+@enduml

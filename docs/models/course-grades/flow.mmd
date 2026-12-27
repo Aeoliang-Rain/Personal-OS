@@ -1,0 +1,31 @@
+sequenceDiagram
+    participant U as 用户
+    participant P as CourseGradesPage
+    participant S as courseGradesStore
+    participant L as localStorage
+    participant C as CourseGradesCard
+    participant A as AI 对话草稿
+
+    U->>P: 模板建课或行内录入考核分数
+    P->>S: updateCourse(course)
+    S->>S: validateCourseRecord 校验范围与上限
+    alt 校验失败
+        S-->>P: { ok: false, error }
+        P-->>U: 保留草稿并提示字段错误
+    else 校验通过
+        S->>L: setItem('qishi-standalone-course-grades-v1', json)
+        alt QuotaExceededError / SecurityError
+            L-->>S: 抛出异常
+            S->>S: 更新内存状态并记录 storageWarning
+        else 写入成功
+            L-->>S: 已持久化
+        end
+        S-->>P: 触发 subscribe 通知
+        S-->>C: 触发 useSyncExternalStore 更新
+        P->>P: evaluateCourseRubric 重算保底、上限与阶梯
+        C->>C: summarizeCoursesForDashboard 排序最紧迫课程
+    end
+
+    U->>A: 点击「引用课程保分摘要」
+    A->>S: manifest.context.readSummary()
+    S-->>A: formatCourseGradesAiSummary(courses)
