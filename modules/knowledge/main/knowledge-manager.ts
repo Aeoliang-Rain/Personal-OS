@@ -146,7 +146,7 @@ export class KnowledgeManager {
     const { folderId, directoryKey = '', query = '', category = '', course = '', sourceKey = '', pendingOnly = false, sort = 'name', direction = 'asc', limit = 25, offset = 0 } = options;
     if (typeof folderId !== 'string') throw new Error('浏览参数无效');
     const folder = folderId ? this.database.getFolder(folderId) : null;
-    if ([directoryKey, query, category, course, sourceKey].some(value => typeof value !== 'string' || value.length > 32768) || query.length > 500 || typeof pendingOnly !== 'boolean'
+    if ([directoryKey, query, category, course, sourceKey].some(value => typeof value !== 'string' || value.length > 32768) || query.length > 500 || typeof pendingOnly !== 'boolean' || typeof (options.failedOnly ?? false) !== 'boolean'
       || !['name','extension','course','size','modifiedAt','status'].includes(sort) || !['asc','desc'].includes(direction)
       || !Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0
       || category && ![...DOCUMENT_CATEGORIES, 'assignments'].includes(category)) throw new Error('浏览参数无效');
@@ -186,14 +186,19 @@ export class KnowledgeManager {
       groups.set(name, group);
     }
     const current = directoryKey || (folder ? this.database.explorer.directories(folder.id).find(node => node.parentKey === '')?.key : '') || '';
-    let filtered = all.filter(node => node.key !== current && (!folder || query || category || course || sourceKey || pendingOnly ? node.kind === 'file' : node.parentKey === current)
+    let filtered = all.filter(node => node.key !== current && (!options.failedOnly || node.status === 'failed') && (!folder || options.failedOnly || query || category || course || sourceKey || pendingOnly ? node.kind === 'file' : node.parentKey === current)
       && (!query || `${node.name}\n${node.path}`.toLowerCase().includes(query.trim().toLowerCase()))
       && (!category || node.category === category || category === 'lecture_slide' && node.category === 'course_material' || (category === 'assignment' || category === 'assignments') && node.assignmentCount > 0 || category === 'solution' && node.assignmentLocations.some(section => section.sectionType === 'solution' || section.sectionType === 'mixed'))
       && (!course || (node.course.courseName ?? '待确认') === course) && (!sourceKey || node.source.key === sourceKey) && (!pendingOnly || node.needsReview));
     filtered.sort((a, b) => a.kind !== b.kind ? a.kind === 'directory' ? -1 : 1 : (direction === 'desc' ? -1 : 1) *
       (sort === 'size' ? a.size - b.size : String(sort === 'course' ? a.course.courseName ?? '' : a[sort]).localeCompare(String(sort === 'course' ? b.course.courseName ?? '' : b[sort]), 'zh-CN', { numeric: true })) || a.key.localeCompare(b.key));
     if (pendingOnly) filtered = [...new Map(filtered.map(node => [node.hash, node])).values()];
-    return { entries: filtered.slice(offset, offset + limit), total: filtered.length, summary,
+    const entries = filtered.slice(offset, offset + limit).map(node => {
+      if (!options.failedOnly || !node.hash) return node;
+      const status = this.database.documents.getStatus(node.hash);
+      return { ...node, failure: { code: status?.errorCode || '', reason: status?.errorMessage || '未能解析文件' } };
+    });
+    return { entries, total: filtered.length, summary,
       groups: [...groups.values()].sort((a,b) => a.course.localeCompare(b.course, 'zh-CN')).map(group => ({ course: group.course, total: group.total, categories: [...group.categories].map(([category, count]) => ({ category, count })),
         sources: [...group.sources.values()].sort((a,b) => a.source.path.localeCompare(b.source.path, 'zh-CN')).map(source => ({ ...source, categories: [...source.categories].map(([category, count]) => ({ category, count })) })) })),
       reviewCount: new Set(globalActive.filter(node => node.needsReview).map(node => node.hash)).size,
