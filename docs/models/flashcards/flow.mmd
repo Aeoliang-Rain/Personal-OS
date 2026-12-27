@@ -1,0 +1,29 @@
+sequenceDiagram
+    participant U as 用户
+    participant P as FlashcardsPage
+    participant M as flashcards/model.ts
+    participant S as flashcards/store.ts
+    participant LS as localStorage (qishi-standalone-flashcards-v1)
+    participant C as FlashcardsCard / 其他标签页
+
+    U->>P: 翻面查看答案并选择评分 (again/hard/good/easy)
+    P->>S: reviewCard(id, rating)
+    S->>M: applyCardReview(state, id, rating, shanghaiToday)
+    M-->>S: 新 Flashcard (easeFactor >= 1.3, nextReviewDate)
+    S->>LS: setItem(key, versionedJson)
+    alt 写入成功
+        LS-->>S: ok
+        S-->>P: 稳定新快照引用
+        S-->>C: 通知订阅者刷新待复习数与掌握率
+    else QuotaExceededError / SecurityError
+        LS-->>S: 抛出存储异常
+        S-->>P: 保留旧 state，展示 storageError 提示
+    end
+
+    U->>P: 粘贴 TSV 或 Q :: A 文本并点击「解析并预览」
+    P->>M: parseBulkFlashcards(raw, deck, category, existingCount)
+    M-->>P: BulkParseResult (valid + lineErrors，未落盘)
+    U->>P: 核对后点击「确认导入」
+    P->>S: bulkImportCards(valid)
+    S->>LS: setItem(key, versionedJson)
+    S-->>C: 刷新首页卡片与跨标签页

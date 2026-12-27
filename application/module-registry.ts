@@ -21,6 +21,7 @@ import { habitTracker } from '../modules/habit-tracker/manifest';
 import { courseGrades } from '../modules/course-grades/manifest';
 import { readingLog } from '../modules/reading-log/manifest';
 import { studyBudget } from '../modules/study-budget/manifest';
+import { flashcards } from '../modules/flashcards/manifest';
 
 // Add self-contained modules here once for navigation, dashboard, preview and local AI context.
 export const standaloneModules: readonly StandaloneModule[] = [
@@ -30,6 +31,7 @@ export const standaloneModules: readonly StandaloneModule[] = [
   courseGrades,
   readingLog,
   studyBudget,
+  flashcards,
 ];
 
 export const rendererModules = { personalTools, character, calendar, tasks, knowledge, fitness, nutrition, assistant, preferences, suggestions, focusReview } as const;

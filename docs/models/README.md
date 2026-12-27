@@ -52,6 +52,7 @@ flowchart TB
 | [课程保分](course-grades/README.md) | 单课考核占比、保底/上限、目标阶梯与独立本地存储 | [流程](course-grades/flow.mmd) | [结构](course-grades/domain.puml) |
 | [阅读进度](reading-log/README.md) | 独立模块：文献进度、节奏速率、隔离存储与摘要 | [流程](reading-log/flow.mmd) | [结构](reading-log/domain.puml) |
 | [学习预算](study-budget/README.md) | 独立扩展模块：月度生活费与学习支出预算包、整数分记账与消耗预测 | [流程](study-budget/flow.mmd) | [结构](study-budget/domain.puml) |
+| [课程闪卡](flashcards/README.md) | SM-2 间隔复习、批量导入预览、隔离存储与讲义导出 | [流程](flashcards/flow.mmd) | [结构](flashcards/domain.puml) |
 
 ## 宿主与基础设施
 
