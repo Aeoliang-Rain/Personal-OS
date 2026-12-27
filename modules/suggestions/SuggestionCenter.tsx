@@ -8,6 +8,12 @@ import type { ProactiveDesktopApi, ProactivePlanningDraft } from './experience/e
 import type { Suggestion, SuggestionSnapshot, SuggestionUserWriteOptions } from './types';
 
 const options = (snapshot: SuggestionSnapshot): SuggestionUserWriteOptions => ({ userConfirmed: true, expectedVersion: { generation: snapshot.generation, revision: snapshot.revision } });
+function reconcileSnooze(current: { item: Suggestion; until: string } | null, latest: SuggestionSnapshot, now: string): { item: Suggestion; until: string } | null {
+  if (!current || !latest.policy.enabled) return null;
+  const item = latest.suggestions.find(record => record.id === current.item.id);
+  if (!item || !latest.policy.scenarios[item.type] || displaySuggestionStatus(item, now) !== 'new') return null;
+  return { ...current, item };
+}
 export function SuggestionCenter({ api, settingsOnly = false, canStart = true, beforePrepare, onPrepare, onSuggestionFound }: {
   api?: ProactiveDesktopApi; settingsOnly?: boolean; canStart?: boolean; beforePrepare?: () => Promise<void>; onPrepare?: (draft: ProactivePlanningDraft) => void;
   onSuggestionFound?: () => void;
@@ -27,15 +33,37 @@ export function SuggestionCenter({ api, settingsOnly = false, canStart = true, b
   }, [client]);
   async function run(operation: () => ReturnType<NonNullable<typeof client>['getSnapshot']>, success: string) {
     if (lock.current) return; lock.current = true; setBusy(true); setError(''); setNotice('');
-    try { const result = await operation(); setSnapshot(result.snapshot); setSnooze(null);
+    try {
+      const result = await operation();
+      if (!mounted.current) return;
+      setSnapshot(result.snapshot);
+      if (!result.snapshot.policy.enabled) setPaused(false);
+      setSnooze(null);
       if (result.check?.createdCount) {
         setHistory(false);
-        if (mounted.current && result.check.status !== 'error') onSuggestionFound?.();
+        if (result.check.status !== 'error') onSuggestionFound?.();
       }
       if (result.check?.status === 'error') setError(result.check.message); else setNotice(result.check?.message ?? success);
-      if (result.draft && onPrepare) onPrepare(result.draft); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : '操作失败，请重新载入。'); }
-    finally { lock.current = false; setBusy(false); }
+      if (result.draft && onPrepare) onPrepare(result.draft);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setError(cause instanceof Error ? cause.message : '操作失败，请重新载入。');
+      // Resync snapshot after failures (e.g. preparePlanning expiring a suggestion and bumping revision)
+      // while still holding lock.current so subsequent clicks do not submit a stale expectedVersion.
+      if (client) {
+        try {
+          const latest = await client.getSnapshot();
+          if (mounted.current) {
+            setSnapshot(latest.snapshot);
+            if (!latest.snapshot.policy.enabled) setPaused(false);
+            const resyncNow = new Date().toISOString();
+            setSnooze(current => reconcileSnooze(current, latest.snapshot, resyncNow));
+          }
+        } catch {
+          // Best-effort refresh must never mask the original operation error.
+        }
+      }
+    } finally { lock.current = false; if (mounted.current) setBusy(false); }
   }
   const now = new Date().toISOString(), items = snapshot ? selectSuggestions(snapshot, history, now, paused) : [];
   return <section className="suggestion-center" aria-label={settingsOnly ? '主动辅助管理' : '主动建议中心'} aria-busy={busy}>
@@ -45,14 +73,20 @@ export function SuggestionCenter({ api, settingsOnly = false, canStart = true, b
       }, '检查已完成。')}>{busy ? '正在处理…' : '检查最新建议'}</Button>}
       <Button variant="outline" size="sm" disabled={!client || busy} onClick={() => client && void run(async () => {
         const fresh = await client.getSnapshot();
-        if (settingsOnly) return fresh;
+        if (settingsOnly || !mounted.current) return fresh;
         setSnapshot(fresh.snapshot); return client.refresh(options(fresh.snapshot));
       }, '建议与授权已重新载入。')}>重新载入</Button></div></header>
     {!client && <p className="proactive-empty">请在支持主动辅助管理的桌面应用中使用；浏览器预览不保存建议或授权。</p>}
     {client && !snapshot && !error && <p className="proactive-empty">正在读取本地建议…</p>}
     {snapshot && (settingsOnly ? <ProactiveSettings policy={snapshot.policy} busy={busy} onChange={patch => {
-      const disabling = patch.enabled === false; if (disabling) setPaused(true);
-      if (client) void run(() => client.updatePolicy(patch, options(snapshot)), disabling ? '主动辅助已关闭，记录已保留。' : '授权设置已保存。');
+      if (!client || lock.current) return;
+      const disabling = patch.enabled === false;
+      if (disabling) setPaused(true);
+      void run(async () => {
+        const result = await client.updatePolicy(patch, options(snapshot));
+        if (mounted.current) setPaused(false);
+        return result;
+      }, disabling ? '主动辅助已关闭，记录已保留。' : '授权设置已保存。');
     }} /> : <>
       {!snapshot.policy.enabled && <p className="proactive-empty">主动辅助已关闭。可在设置中分别开启总开关与所需场景，已有记录仍可查看。</p>}
       {!canStart && <p className="proactive-muted">请先处理输入框中的草稿或已有方案；数据保存完成后，才能开始处理建议。</p>}
