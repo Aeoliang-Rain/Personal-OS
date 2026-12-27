@@ -21,6 +21,8 @@ const MAX_TOOL_CALLS = 8;
 const MAX_EVIDENCE = 24;
 const MAX_INPUT = 32_000;
 const TOTAL_INPUT = 96_000;
+const OVERVIEW_CALL: AgentCall = { id: 'overview', name: 'knowledge_catalog', arguments: '{}' };
+const OVERVIEW_KEY = prepareTool(OVERVIEW_CALL, () => undefined).key;
 const instructions = `你是汐刻的资料助手。根据问题自行决定是否调用给出的只读工具，不能执行写入或声称已经修改数据。
 输出必须有依据。目录只能证明资料统计、课程和标题。只问资料数量时将 answer 写成 "@count"，只问目录概览或文件列表时写成 "@catalog"，由程序展示最近一次目录查询的结果。
 作业要求、截止时间等内容必须检索正文并引用本轮摘录。若 searchable 为零，提醒用户先解析资料再查正文。需要时换词检索或补读上下文。比较不同概念时，分别作为 queries 数组的元素检索，例如 ["并行","并发"]。
@@ -147,7 +149,7 @@ export async function runKnowledgeAgent(options: KnowledgeAgentOptions): Promise
   }
 
   async function loadOverview() {
-    const result = await execute({ id: 'overview', name: 'knowledge_catalog', arguments: '{}' }, true);
+    const result = await execute(OVERVIEW_CALL, true);
     if ('error' in result) throw new Error(result.error);
     return result;
   }
@@ -178,8 +180,8 @@ export async function runKnowledgeAgent(options: KnowledgeAgentOptions): Promise
     if (changed || rebuilding) {
       // Model-generated tool arguments can repeat retired text. Rebuild from trusted data only.
       transcript.length = 0;
+      attempted.clear();
       if (knowledgeRevision !== check.accessRevision) {
-        attempted.clear();
         overview = await loadOverview();
         mixedRevisions = false;
         if (knowledgeRevision !== check.accessRevision) {
@@ -188,6 +190,8 @@ export async function runKnowledgeAgent(options: KnowledgeAgentOptions): Promise
           refreshes++;
           return prepareContext(true);
         }
+      } else {
+        attempted.add(OVERVIEW_KEY);
       }
       overview.evidence = [];
       lastCatalog = overview.data;
