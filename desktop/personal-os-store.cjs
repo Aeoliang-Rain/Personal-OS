@@ -317,6 +317,7 @@ class PersonalOsStore {
     const current = this.getProposal(id);
     if (!current || current.status !== 'pending') throw new Error('草案不存在或已处理');
     actions = normalizeActions(actions);
+    if (!actions.length) throw new Error('日程草案无效');
     if ((current.taskId || current.newTask) && (actions.length !== 1 || actions[0].type !== 'upsert' || actions[0].kind === 'travel')) throw new Error('任务日程草案须保留一项普通日程');
     if (current.newTask && actions.some(action=>action.id)) throw new Error('新任务草案不能改绑已有日程');
     this.db.prepare('UPDATE plan_proposals SET actions=? WHERE id=?').run(JSON.stringify(actions), id);
