@@ -3,7 +3,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { load } = require('../tooling/module-dev/load-test-module.cjs');
 const { authorizedRoles, executeSpecialist } = load(path.resolve(__dirname, '../modules/assistant/butler/specialists.ts'));
-const { toolsFor } = load(path.resolve(__dirname, '../modules/assistant/butler/tools.ts'));
+const { prepareBatch, toolsFor } = load(path.resolve(__dirname, '../modules/assistant/butler/tools.ts'));
 
 const now = '2030-01-01T10:00:00+08:00';
 const date = '2030-01-02';
@@ -214,4 +214,83 @@ void test('only the assigned preview is visible to the authorized role on a prop
   const wrong = fixture('tasks', [invoke(call('calendar_propose'))], {}, { goal, helper });
   assert.equal((await wrong.run()).type, 'denied');
   assert.equal(wrong.reads.length, 0);
+});
+
+void test('batch pre-validation rejects invalid calendar_free_slots time windows with zero reads', async () => {
+  const cases = [
+    ['planning', invoke(call('calendar_query', { date }, 'c1'), call('calendar_free_slots', { date, startTime: '15:00', endTime: '10:00' }, 'c2'))],
+    ['planning', invoke(call('calendar_query', { date }, 'c1'), call('calendar_free_slots', { date, startTime: '10:00', endTime: '10:00' }, 'c2'))],
+    ['health', invoke(call('nutrition_day', { date }, 'c1'), call('calendar_free_slots', { date, startTime: '15:00', endTime: '10:00' }, 'c2'))],
+  ];
+  for (const [role, response] of cases) {
+    const scenario = fixture(role, [response]);
+    assert.equal((await scenario.run()).type, 'error');
+    assert.equal(scenario.reads.length, 0);
+    assert.throws(() => prepareBatch(role, response.calls), /工具参数无效/);
+  }
+});
+
+void test('batch pre-validation rejects out-of-range and reversed dates across range tools with zero reads', async () => {
+  const cases = [
+    ['review', invoke(call('review_day', { date }, 'c1'), call('review_range', { date, endDate: '2030-01-10' }, 'c2'))],
+    ['review', invoke(call('review_day', { date }, 'c1'), call('review_range', { date, endDate: '2030-01-01' }, 'c2'))],
+    ['review', invoke(call('review_day', { date }, 'c1'), call('focus_statistics', { date, endDate: '2030-01-09' }, 'c2'))],
+    ['review', invoke(call('review_day', { date }, 'c1'), call('plan_completion_stats', { date, endDate: '2030-01-01' }, 'c2'))],
+    ['planning', invoke(call('calendar_query', { date }, 'c1'), call('calendar_query', { date, endDate: '2030-01-09' }, 'c2'))],
+    ['planning', invoke(call('calendar_query', { date }, 'c1'), call('calendar_courses', { date, endDate: '2030-01-01' }, 'c2'))],
+    ['planning', invoke(call('calendar_query', { date }, 'c1'), call('calendar_free_slots', { date, endDate: '2030-01-09' }, 'c2'))],
+    ['planning', invoke(call('calendar_query', { date }, 'c1'), call('calendar_free_slots', { date, endDate: '2030-01-01' }, 'c2'))],
+    ['review', invoke(call('review_day', { date }, 'c1'), call('review_day', { date: '9999-12-31' }, 'c2'))],
+  ];
+  for (const [role, response] of cases) {
+    const scenario = fixture(role, [response]);
+    assert.equal((await scenario.run()).type, 'error');
+    assert.equal(scenario.reads.length, 0);
+    assert.throws(() => prepareBatch(role, response.calls), /工具参数无效/);
+  }
+});
+
+void test('batch pre-validation rejects invalid task dueAt and NUL-byte titles with zero reads', async () => {
+  const cases = [
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_create_proposal', { title: '新作业', dueAt: 'not-a-date' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_update_proposal', { title: task.title, dueAt: 'not-a-date' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_duplicates', { title: task.title, dueAt: 'not-a-date' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_create_proposal', { title: '新作业', dueAt: '2030-01-02T10:00:00' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_create_proposal', { title: '新作业', dueAt: '2030-02-30T10:00:00+08:00' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_create_proposal', { title: '新作业', dueAt: '2030-01-02 10:00:00+08:00' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_create_proposal', { title: '新作业', dueAt: '9999-12-31T23:59:59-08:00' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_create_proposal', { title: '新作业', dueAt: '0000-01-01T00:00:00+08:00' }, 'c2'))],
+    ['tasks', invoke(call('tasks_list', {}, 'c1'), call('tasks_update_proposal', { title: '物理\0实验', estimatedMinutes: 30 }, 'c2'))],
+  ];
+  for (const [role, response] of cases) {
+    const scenario = fixture(role, [response]);
+    assert.equal((await scenario.run()).type, 'error');
+    assert.equal(scenario.reads.length, 0);
+    assert.throws(() => prepareBatch(role, response.calls), /工具参数无效/);
+  }
+});
+
+void test('batch pre-validation accepts valid midnight-ending free slots, 7-day ranges, and strict ISO dueAt timestamps', async () => {
+  const planning = fixture('planning', [invoke(
+    call('calendar_free_slots', { date, startTime: '22:00', endTime: '00:00' }, 'c1'),
+    call('calendar_free_slots', { date, startTime: '15:00' }, 'c2'),
+    call('calendar_free_slots', { date, endTime: '12:00' }, 'c3'),
+    call('calendar_query', { date, endDate: '2030-01-08' }, 'c4'),
+  ), answer]);
+  assert.equal((await planning.run()).type, 'result');
+  assert.equal(planning.reads.length, 4);
+
+  const reviewScenario = fixture('review', [invoke(
+    call('review_range', { date, endDate: '2030-01-08' }, 'c1'),
+  ), answer]);
+  assert.equal((await reviewScenario.run()).type, 'result');
+  assert.equal(reviewScenario.reads.length, 7);
+
+  const tasksScenario = fixture('tasks', [invoke(
+    call('tasks_duplicates', { title: task.title, dueAt: '2030-01-05T15:59:59Z' }, 'c1'),
+    call('tasks_create_proposal', { title: '新作业', dueAt: '2030-01-05T23:59:59+08:00' }, 'c2'),
+    call('tasks_update_proposal', { title: task.title, dueAt: '2030-01-05T15:59:59.500Z' }, 'c3'),
+  ), answer]);
+  assert.equal((await tasksScenario.run()).type, 'result');
+  assert.equal(tasksScenario.reads.length, 3);
 });
