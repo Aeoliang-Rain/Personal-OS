@@ -21,15 +21,45 @@ export function nearestSlot(time: string) {
 export function endMinutes(start: number, end?: string) {
   if (!end || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end)) return start + 60;
   const minutes = Number(end.slice(0, 2)) * 60 + Number(end.slice(3));
-  return minutes === 0 && start > 0 ? 1440 : minutes;
+  return minutes === 0 && start >= 0 ? 1440 : minutes;
+}
+
+const SEMESTER_START_MS = Date.UTC(2026, 7, 31);
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function shiftIsoDate(date: string, days: number): string | undefined {
+  if (!ISO_DATE.test(date) || !Number.isFinite(days)) return undefined;
+  const ms = Date.parse(`${date}T00:00:00Z`);
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== date) return undefined;
+  const shifted = new Date(ms + days * 86400000);
+  return Number.isNaN(shifted.getTime()) ? undefined : shifted.toISOString().slice(0, 10);
+}
+
+function dateForPosition(week: number, day: number): string | undefined {
+  if (!Number.isFinite(week) || !Number.isFinite(day)) return undefined;
+  const shifted = new Date(SEMESTER_START_MS + ((week - 1) * 7 + day - 1) * 86400000);
+  return Number.isNaN(shifted.getTime()) ? undefined : shifted.toISOString().slice(0, 10);
 }
 
 type TimedEvent = { date?: string; endDate?: string; week: number; day: number; row: number; startTime?: string; endTime?: string; completed?: boolean };
+
+function effectiveEndDate(item: TimedEvent, date: string | undefined, startTime: string, endTime: string): string | undefined {
+  if (item.endDate) return item.endDate;
+  if (!date) return undefined;
+  return endTime === '00:00' && startTime !== '00:00' ? (shiftIsoDate(date, 1) ?? date) : date;
+}
+
 export function resetCompletionOnReschedule<T extends TimedEvent>(previous: T | undefined, next: T): T {
   if (!previous) return next;
-  const moved = previous.endDate !== next.endDate || (previous.date !== undefined && next.date !== undefined && previous.date !== next.date) || previous.week !== next.week || previous.day !== next.day ||
-    (previous.startTime ?? slotRange(previous.row).slice(0, 5)) !== next.startTime ||
-    (previous.endTime ?? slotRange(previous.row).slice(-5)) !== next.endTime;
+  const previousStart = previous.startTime ?? slotRange(previous.row).slice(0, 5);
+  const previousEnd = previous.endTime ?? slotRange(previous.row).slice(-5);
+  const nextStart = next.startTime ?? slotRange(next.row).slice(0, 5);
+  const nextEnd = next.endTime ?? slotRange(next.row).slice(-5);
+  const previousDate = previous.date || dateForPosition(previous.week, previous.day);
+  const nextDate = next.date || dateForPosition(next.week, next.day);
+  const moved = effectiveEndDate(previous, previousDate, previousStart, previousEnd) !== effectiveEndDate(next, nextDate, nextStart, nextEnd) ||
+    previousDate !== nextDate || previous.week !== next.week || previous.day !== next.day ||
+    previousStart !== nextStart || previousEnd !== nextEnd;
   return moved ? { ...next, completed: false } : next;
 }
 
