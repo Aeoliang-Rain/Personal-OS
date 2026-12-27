@@ -1,5 +1,5 @@
 import { scopeButlerMessage, type ChatMessage } from '../chat-message';
-import type { Action, Control, JobInput, JobResult, JobSpec, Proposal, Question, RouteInput, RunView, Specialist, Status } from './contracts';
+import { REDACTED_QUESTION_TEXT, type Action, type Control, type JobInput, type JobResult, type JobSpec, type Proposal, type Question, type RouteInput, type RunView, type Specialist, type Status } from './contracts';
 import { validateActions } from './router';
 
 export type Scope = { health?: boolean; revision?: string };
@@ -121,7 +121,7 @@ export class ButlerRuntime {
     const runs = [...this.runs.values()].reverse().map(run => {
       const { runId, revision, goal, status, jobs, questions } = view(run);
       return { runId, revision, goal, status, jobs, questions: questions.map(q => run.jobs.get(q.jobId)?.sensitive
-        ? { ...q, text: '待用户补充信息' } : q) };
+        ? { ...q, text: REDACTED_QUESTION_TEXT, redacted: true } : q) };
     });
     return { text, targetId, runs, focusedRunId: this.focusedRunId, history: this.history.slice(-12), now: new Date().toISOString() };
   }

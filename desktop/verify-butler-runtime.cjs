@@ -3,6 +3,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { load } = require('../tooling/module-dev/load-test-module.cjs');
 const { ButlerRuntime } = load(path.resolve(__dirname, '../modules/assistant/butler/runtime.ts'));
+const { routeButler } = load(path.resolve(__dirname, '../modules/assistant/butler/router.ts'));
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const job = (id, ...dependsOn) => ({ id, role: 'tasks', goal: id, dependsOn });
@@ -316,4 +317,47 @@ void test('a later modification and follow-up retain ordered user corrections wi
   assert.deepEqual([...calls[3].updates], ['周一', '改到周二', '当天下午呢']);
   assert.equal(calls[3].sources.length, 0);
   assert.notEqual(views[0].runId, runId);
+});
+
+void test('runtime marks sensitive questions redacted so bare duration replies clarify instead of misrouting', async t => {
+  const modelCalls = [];
+  const nextActions = [];
+  const { runtime, views, calls, messages } = fixture(t, {
+    route: (input, signal) => routeButler(input, async messagesArg => {
+      modelCalls.push(messagesArg[1].content);
+      return { content: JSON.stringify({ actions: nextActions.shift() }), calls: [] };
+    }, signal),
+  });
+  nextActions.push(
+    [start('制定训练计划', { id: 'fit', role: 'health', goal: '制定训练计划', dependsOn: [] })],
+    [start('排作业时间', { id: 'hw', role: 'planning', goal: '排作业时间', dependsOn: [] })],
+  );
+  await runtime.send('帮我制定训练计划');
+  await runtime.send('帮我排作业时间');
+  const fitRunId = views.find(v => v.goal === '制定训练计划').runId;
+  const hwRunId = views.find(v => v.goal === '排作业时间').runId;
+  calls[0].reply(question('每次训练几个小时？'), { health: true });
+  calls[1].reply(question('作业需要几个小时？'));
+  await flush();
+  // Local UI keeps full question text on the sensitive run.
+  assert.equal(views.find(v => v.runId === fitRunId).questions[0].text, '每次训练几个小时？');
+
+  const countBefore = modelCalls.length;
+  await runtime.send('两个小时');
+  assert.equal(modelCalls.length, countBefore, 'ambiguous reply with redacted sensitive question must not call model');
+  assert.equal(calls.length, 2, 'neither run should be misrouted');
+  const clarifyText = messages.at(-1).text;
+  assert.match(clarifyText, /你想回复哪一项？/);
+  assert.match(clarifyText, /制定训练计划.*待用户补充信息/);
+  assert.doesNotMatch(clarifyText, /每次训练几个小时/);
+
+  const fitQuestionId = views.find(v => v.runId === fitRunId).questions[0].questionId;
+  nextActions.push([{ type: 'SUPPLEMENT', runId: fitRunId, questionId: fitQuestionId, content: '两个小时' }]);
+  await runtime.send('两个小时', fitRunId);
+  assert.equal(modelCalls.length, countBefore + 1);
+  assert.doesNotMatch(modelCalls.at(-1), /每次训练几个小时/);
+  assert.doesNotMatch(modelCalls.at(-1), /"redacted"/);
+  assert.equal(calls.length, 3);
+  assert.deepEqual([...calls[2].updates], ['两个小时']);
+  assert.equal(views.find(v => v.runId === hwRunId).status, 'waiting');
 });
