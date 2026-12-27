@@ -106,8 +106,11 @@ function spatialTable(tokens, source, confidence = 0.8) {
   lines.sort((a, b) => a.y - b.y);
   for (const line of lines) line.tokens.sort((a, b) => a.x - b.x);
   // Use header positions as column boundaries, keeping wrapped text within its cell.
-  const header = lines.find(line => line.tokens.filter(token => Object.values(aliases).flat().includes(headerKey(token.text))).length >= 3)
-    ?? lines.find(line => line.tokens.filter(token => /星期|周[一二三四五六日天]|mon|tue|wed|thu|fri|sat|sun/i.test(token.text) && parseDay(token.text)).length >= 2);
+  const aliasKeys = new Set(Object.values(aliases).flat());
+  const isGridHeader = line => line.tokens.filter(token => /星期|周[一二三四五六日天]|mon|tue|wed|thu|fri|sat|sun/i.test(token.text) && parseDay(token.text)).length >= 2;
+  const fieldHeader = lines.find(line => !isGridHeader(line) && line.tokens.filter(token => aliasKeys.has(headerKey(token.text))).length >= 3);
+  const gridHeader = fieldHeader ? null : lines.find(isGridHeader);
+  const header = fieldHeader ?? gridHeader;
   if (!header) return { rows: lines.map(line => line.tokens.map(token => token.text).join(' ').split(/\s*\|\s*|\t|\s{3,}/)), source, confidence };
   const anchors = header.tokens.map(token => token.x);
   const matrix = lines.filter(line => line.y >= header.y).map(line => {
@@ -119,7 +122,7 @@ function spatialTable(tokens, source, confidence = 0.8) {
     }
     return cells;
   });
-  const grid = header.tokens.some(token => /星期|周[一二三四五六日天]|monday/i.test(token.text));
+  const grid = Boolean(gridHeader);
   if (grid) {
     const combined = [matrix[0]];
     for (const row of matrix.slice(1)) {
