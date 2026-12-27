@@ -87,6 +87,17 @@ test('C: support, advice and chat cannot silently become planning, even if a tas
   assert.equal(routeConversationIntent('我很累，但请帮我安排明天完成光电子作业'), 'plan');
 });
 
+test('the clarification example works verbatim and retains time validation', async () => {
+  for (const delimiter of ['–', '-', '至', '到']) {
+    const query = await runPlanningAgent(`查看明天09:00${delimiter}12:00的空闲时间`, options());
+    assert.equal(query.status, 'query');
+    assert.match(query.reply, /09:00–12:00/);
+  }
+  for (const range of ['12:00–09:00', '09:66–12:00', '09:00–24:00']) {
+    assert.equal((await runPlanningAgent(`查看明天${range}的空闲时间`, options())).status, 'clarification');
+  }
+});
+
 test('D: cancellation releases every condition; new task resolves its own duration and stable ID', async () => {
   const readContext = async () => data({ tasks: { tasks: [task, other] } });
   const old = proposal(await runPlanningAgent('帮我安排明天晚上光电子作业两小时，周五交', options({ readContext })));
