@@ -141,7 +141,8 @@ const periodText = '凌晨|早上|早晨|上午|中午|下午|傍晚|晚上';
 const numeralText = '\\d{1,2}|[零一二两三四五六七八九十]{1,3}';
 // 分钟的裸中文数字带排除词，避免“三点三楼”把“三”当成分钟；
 // “中文数字+分”排除“钟/头”，让“十分钟”留给时长解析。
-const minuteText = '半|一刻|三刻|\\d{1,2}\\s*分?|(?:[零一二三四五六七八九十]{1,3})\\s*分(?![钟头])|(?:[零一二三四五六七八九十]{1,3})(?![楼层号座室排])';
+const minuteNumber = '(?:\\d{1,2}|[零一二三四五六七八九十]{1,3})';
+const minuteText = `半|一刻|三刻|${minuteNumber}\\s*分(?![钟头])|${minuteNumber}(?![\\d零一二三四五六七八九十]|\\s*(?:[楼层号座室排分]|小时|钟头))`;
 const clockSource = `(${periodText})?\\s*(${numeralText})\\s*(?:点|时|[:：])\\s*(${minuteText})?`;
 
 function adjustHour(period: string | undefined, hour: number): number | null {
