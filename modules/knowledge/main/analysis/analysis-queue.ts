@@ -3,7 +3,7 @@ import { validateHash } from '../parser/document-store';
 import { metadataHints, similarCourseTitle } from './course-association';
 import { validateAnalysisResult } from './analysis-input';
 import { AnalysisError, type DocumentAnalyzer, type DocumentAnalysisInput, type DocumentProfileRecord, type KnowledgeCourse } from '../../contracts/analysis/analysis-types';
-import type { AnalysisSnapshot, ProfileStore } from './profile-store';
+import type { AnalysisJob, AnalysisSnapshot, ProfileStore } from './profile-store';
 
 export class AnalysisQueue {
   private pending: string[] = [];
@@ -30,18 +30,29 @@ export class AnalysisQueue {
     const request = this.admit(hash, force); this.admissions.add(request);
     void request.finally(() => this.admissions.delete(request)).catch(() => {}); return request;
   }
+  private reusable(cached: AnalysisJob | null, stamp: string, force: boolean): DocumentProfileRecord | null {
+    if (!cached || cached.stamp !== stamp) return null;
+    const { status } = cached.record;
+    return status === 'pending' || status === 'processing' || (status === 'completed' && !force) ? cached.record : null;
+  }
   private async admit(hash: string, force: boolean): Promise<DocumentProfileRecord> {
     if (this.closed) throw new AnalysisError('CLOSED', '文档分析服务已关闭');
     validateHash(hash); if (typeof force !== 'boolean') throw new AnalysisError('INVALID_REQUEST', '分析参数无效');
-    let snapshot = this.store.snapshot(hash), cached = this.store.find(hash, snapshot.parserVersion);
-    if (cached && (cached.status === 'pending' || cached.status === 'processing' || (cached.status === 'completed' && !force))) return cached;
-    if (this.pending.length + this.admissions.size >= 64) throw new AnalysisError('QUEUE_FULL', '分析队列已满，请稍后重试');
+    let snapshot = this.store.snapshot(hash), cached = this.store.findJob(hash, snapshot.parserVersion);
+    const hit = this.reusable(cached, snapshot.stamp, force);
+    if (hit) return hit;
+    const queuedAtStart = Boolean(cached && this.pending.includes(cached.record.id));
+    if (!queuedAtStart && this.pending.length + this.admissions.size >= 64) throw new AnalysisError('QUEUE_FULL', '分析队列已满，请稍后重试');
     await this.refreshCourses(); const identity = await this.analyzer.getIdentity();
     if (this.closed) throw new AnalysisError('CLOSED', '文档分析服务已关闭');
-    snapshot = this.store.snapshot(hash); cached = this.store.find(hash, snapshot.parserVersion);
-    if (cached && (cached.status === 'pending' || cached.status === 'processing' || (cached.status === 'completed' && !force))) return cached;
+    snapshot = this.store.snapshot(hash); cached = this.store.findJob(hash, snapshot.parserVersion);
+    const rechecked = this.reusable(cached, snapshot.stamp, force);
+    if (rechecked) return rechecked;
+    const alreadyQueued = Boolean(cached && this.pending.includes(cached.record.id));
+    if (!alreadyQueued && this.pending.length >= 64) throw new AnalysisError('QUEUE_FULL', '分析队列已满，请稍后重试');
     const job = this.store.schedule(hash, snapshot, this.input(hash, snapshot, false), identity);
-    this.pending.push(job.record.id); queueMicrotask(() => this.pump()); return job.record;
+    if (!this.pending.includes(job.record.id)) this.pending.push(job.record.id);
+    queueMicrotask(() => this.pump()); return job.record;
   }
   private pump() {
     if (this.active || this.closed || !this.pending.length) return;
@@ -61,7 +72,9 @@ export class AnalysisQueue {
         let response = await Promise.race([this.analyzer.analyzeDocument(input, job.identity, controller.signal), aborted]);
         let result = validateAnalysisResult(response.result, input);
         if ((result.category === 'unknown' || result.confidence < 0.55) && input.partial) {
-          snapshot = this.store.snapshot(job.record.fileHash, true); const expanded = this.input(job.record.fileHash, snapshot, true);
+          snapshot = this.store.snapshot(job.record.fileHash, true);
+          if (this.closed || snapshot.stamp !== job.stamp || snapshot.parserVersion !== job.record.parserVersion) throw new AnalysisError('INPUT_CHANGED', '解析内容已变化，请重新分析');
+          const expanded = this.input(job.record.fileHash, snapshot, true);
           if (JSON.stringify(expanded.chunks) !== JSON.stringify(input.chunks)) {
             input = expanded; passes = 2;
             response = await Promise.race([this.analyzer.analyzeDocument(input, job.identity, controller.signal), aborted]); result = validateAnalysisResult(response.result, input);
