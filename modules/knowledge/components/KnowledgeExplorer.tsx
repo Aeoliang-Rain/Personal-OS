@@ -802,6 +802,7 @@ export function KnowledgeExplorer({
                       <details>
                         <summary>人工修正与已有分析记录</summary>
                         <KnowledgeDocumentProfile
+                          key={selected.hash}
                           file={selected}
                           api={api}
                           courses={courses}
