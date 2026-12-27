@@ -1,4 +1,4 @@
-import { hasControlText, isDocumentCategory, type KnowledgeCourse } from '../contracts/analysis/analysis-types';
+import { hasControlText, isDocumentCategory, type CourseAssociation, type CourseAssociationSource, type KnowledgeCourse } from '../contracts/analysis/analysis-types';
 import { MAX_FRAGMENT_CHARACTERS, type KnowledgeCitation, type KnowledgeCitationSource } from '../contracts/citation/citation-types';
 import type { KnowledgeFolder } from '../contracts/knowledge-types';
 import type { KnowledgeContextRequest, KnowledgeContextResult, KnowledgeToolRequest, KnowledgeToolResult } from '../contracts/retrieval';
@@ -38,21 +38,45 @@ function label(value: string | null, fallback: string) {
 type RetrievalResult = Omit<KnowledgeToolResult, 'accessRevision'>;
 type Entry = { title: string; course: string; category: string; searchable: boolean };
 
+const COURSE_SOURCE_PRIORITY: Record<CourseAssociationSource, number> = {
+  user: 7,
+  existing: 6,
+  folder: 4,
+  filename: 3,
+  content: 2,
+  ai: 1,
+  none: 0,
+};
+
+function courseAttributionRank(course: CourseAssociation, attributedName: string): number {
+  if (course.source !== 'user' && !attributedName) return 0;
+  if (course.source === 'existing' && course.match) return COURSE_SOURCE_PRIORITY.existing - 1;
+  return COURSE_SOURCE_PRIORITY[course.source];
+}
+
 function selectFiles(db: KnowledgeDatabase, folders: KnowledgeFolder[], courses: KnowledgeCourse[], args: KnowledgeToolRequest['args']) {
   const course = filter(args.course), keyword = filter(args.keyword).toLowerCase();
   if (args.category !== undefined && !isDocumentCategory(args.category)) invalid();
-  const files = new Map<string, Entry>();
-  // One content identity can appear under several enabled source directories.
+  const ranked = new Map<string, { entry: Entry; rank: number }>();
+  // One content identity can appear under several enabled source directories;
+  // rank active copies by course attribution priority (preserving first-seen order on ties).
   for (const folder of folders) for (const node of db.explorer.snapshot(folder.id, true)) {
-    if (node.kind !== 'file' || node.missing || !node.hash || files.has(node.hash)) continue;
+    if (node.kind !== 'file' || node.missing || !node.hash) continue;
     const file = explorerView(node, [folder], courses);
-    const name = label(file.course.courseName, '待确认');
+    const attributed = label(file.course.courseName, '');
+    const name = attributed || '待确认';
     if ((course && name !== course) || (args.category && file.category !== args.category)) continue;
     const filename = label(node.name, '未命名资料');
     const title = label(node.documentTitle, filename);
     if (keyword && !title.toLowerCase().includes(keyword) && !filename.toLowerCase().includes(keyword)) continue;
-    files.set(node.hash, { title, course: name, category: file.category, searchable: file.status === 'ready' });
+    const rank = courseAttributionRank(file.course, attributed);
+    const current = ranked.get(node.hash);
+    if (!current || rank > current.rank) {
+      ranked.set(node.hash, { entry: { title, course: name, category: file.category, searchable: file.status === 'ready' }, rank });
+    }
   }
+  const files = new Map<string, Entry>();
+  for (const [hash, { entry }] of ranked) files.set(hash, entry);
   return files;
 }
 
