@@ -364,4 +364,295 @@ void test('blank pages are excluded from filtered searches so every hit produces
     assert.equal((await ctx.manager.validateCitation(citation)).valid, true);
   }
 }));
+
+void test('KnowledgeSearch resets stale removed folder selection and active requests without querying deleted folders', () => fixture(async ctx => {
+  const vm = require('node:vm');
+  const ts = require('typescript');
+  const folderADir = path.join(ctx.root, 'alpha-dir'), folderBDir = path.join(ctx.root, 'beta-dir');
+  fs.mkdirSync(folderADir); fs.mkdirSync(folderBDir);
+  const pagesA = Array.from({ length: 22 }, (_, idx) => `Alpha 第${idx + 1}页 半导体材料 能带理论`).join('\f');
+  fs.writeFileSync(path.join(folderADir, 'alpha.txt'), pagesA);
+  fs.writeFileSync(path.join(folderBDir, 'beta.txt'), 'Beta 课件 半导体材料 光学性质');
+  const folderA = await ctx.manager.addFolder(folderADir), folderB = await ctx.manager.addFolder(folderBDir);
+  await ctx.manager.scanFolder(folderA.id); await ctx.manager.scanFolder(folderB.id);
+  for (const file of ctx.manager.listFiles().files) ctx.manager.parseFile(file.hash);
+  await ctx.manager.whenIdle();
+
+  const instances = new Map(), timers = new Map(), inflight = new Set();
+  let current = null, dirty = false, idCounter = 0, timerId = 0;
+  const Fragment = Symbol('Fragment');
+  const react = {
+    Fragment,
+    useState(initial) {
+      const slot = current, index = slot.cursor++;
+      if (!(index in slot.states)) slot.states[index] = typeof initial === 'function' ? initial() : initial;
+      return [slot.states[index], next => {
+        const value = typeof next === 'function' ? next(slot.states[index]) : next;
+        if (!Object.is(value, slot.states[index])) { slot.states[index] = value; dirty = true; }
+      }];
+    },
+    useRef(initial) {
+      const slot = current, index = slot.cursor++;
+      if (!(index in slot.refs)) slot.refs[index] = { current: initial };
+      return slot.refs[index];
+    },
+    useId() {
+      const slot = current, index = slot.cursor++;
+      if (!(index in slot.ids)) slot.ids[index] = `s${++idCounter}`;
+      return slot.ids[index];
+    },
+    useEffect(fn, deps) {
+      const slot = current, index = slot.cursor++;
+      slot.pendingEffects.push({ index, fn, deps });
+    },
+  };
+  const jsxRuntime = { Fragment, jsx: (type, props, key) => ({ type, props: props || {}, key }), jsxs: (type, props, key) => ({ type, props: props || {}, key }) };
+  const fakeSetTimeout = fn => { const id = ++timerId; timers.set(id, fn); return id; };
+  const fakeClearTimeout = id => { timers.delete(id); };
+  const fakeSetInterval = () => ++timerId;
+  const fakeClearInterval = () => {};
+
+  const stubs = {
+    react,
+    'react/jsx-runtime': jsxRuntime,
+    '@/components/ui/button': { Button: 'button' },
+    './KnowledgeCitationSource': { KnowledgeCitationSourceButton: () => null },
+  };
+  const modCache = new Map();
+  function loadComponent(target) {
+    if (modCache.has(target)) return modCache.get(target).exports;
+    const mod = { exports: {} }; modCache.set(target, mod);
+    const output = ts.transpileModule(fs.readFileSync(target, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      fileName: target,
+    }).outputText;
+    vm.runInThisContext(`(function(exports,require,module,setTimeout,clearTimeout,setInterval,clearInterval){${output}\n})`, { filename: target })(
+      mod.exports,
+      specifier => {
+        if (Object.hasOwn(stubs, specifier)) return stubs[specifier];
+        if (!specifier.startsWith('.')) return require(specifier);
+        const base = path.resolve(path.dirname(target), specifier);
+        for (const candidate of [base, `${base}.tsx`, `${base}.ts`]) {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return loadComponent(candidate);
+        }
+        throw new Error(`Cannot resolve ${specifier} from ${target}`);
+      },
+      mod, fakeSetTimeout, fakeClearTimeout, fakeSetInterval, fakeClearInterval,
+    );
+    return mod.exports;
+  }
+
+  const { KnowledgeSearch } = loadComponent(path.resolve(__dirname, '../modules/knowledge/components/KnowledgeSearch.tsx'));
+  const searchCalls = [];
+  const track = fn => (...args) => {
+    const promise = Promise.resolve().then(() => fn(...args));
+    inflight.add(promise);
+    void promise.finally(() => inflight.delete(promise));
+    return promise;
+  };
+  const api = {
+    getSearchIndexInfo: track(() => ctx.manager.getSearchIndexInfo()),
+    searchDocuments: track(query => { searchCalls.push(query); return ctx.manager.searchDocuments(query); }),
+    rebuildSearchIndex: track(() => ctx.manager.rebuildSearchIndex()),
+    checkDocumentSource: track((hash, folderId) => ctx.manager.checkDocumentSource(hash, folderId)),
+  };
+
+  function depsChanged(prev, next) {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true;
+    return false;
+  }
+  function renderNode(node, pathKey, seen) {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderNode(child, `${pathKey}[${idx}]`, seen));
+    if (typeof node.type === 'function') {
+      const key = `${pathKey}:${node.type.name || 'fn'}:${node.key ?? ''}`;
+      seen.add(key);
+      let slot = instances.get(key);
+      if (!slot) { slot = { states: [], refs: [], ids: [], effects: [], pendingEffects: [], cursor: 0 }; instances.set(key, slot); }
+      slot.cursor = 0; slot.pendingEffects = [];
+      const prev = current; current = slot;
+      let rendered;
+      try { rendered = node.type(node.props); } finally { current = prev; }
+      return renderNode(rendered, key, seen);
+    }
+    if (node.props && 'children' in node.props) {
+      return { ...node, props: { ...node.props, children: renderNode(node.props.children, `${pathKey}/${String(node.type)}`, seen) } };
+    }
+    return node;
+  }
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const findAll = (node, predicate, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (Array.isArray(node)) { for (const item of node) findAll(item, predicate, acc); return acc; }
+    if (predicate(node)) acc.push(node);
+    if (node.props && 'children' in node.props) findAll(node.props.children, predicate, acc);
+    return acc;
+  };
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    return node.props && 'children' in node.props ? textOf(node.props.children) : '';
+  };
+
+  function mountSearch(initialProps) {
+    instances.clear(); timers.clear();
+    let props = initialProps, tree = null;
+    function render(nextProps = props) {
+      props = nextProps;
+      for (let pass = 0; pass < 10; pass++) {
+        dirty = false;
+        const seen = new Set();
+        tree = renderNode({ type: KnowledgeSearch, props, key: 'root' }, 'root', seen);
+        for (const [key, slot] of instances) {
+          if (!seen.has(key)) { for (const eff of slot.effects) if (eff?.cleanup) eff.cleanup(); instances.delete(key); }
+        }
+        for (const key of seen) {
+          const slot = instances.get(key);
+          if (!slot) continue;
+          for (const pending of slot.pendingEffects) {
+            const prev = slot.effects[pending.index];
+            if (!prev || depsChanged(prev.deps, pending.deps)) {
+              if (prev?.cleanup) prev.cleanup();
+              const cleanup = pending.fn();
+              slot.effects[pending.index] = { deps: pending.deps, cleanup: typeof cleanup === 'function' ? cleanup : null };
+            }
+          }
+        }
+        if (!dirty) break;
+      }
+      return tree;
+    }
+    async function settle(runTimers = true) {
+      for (let round = 0; round < 12; round++) {
+        while (inflight.size) { await Promise.allSettled(inflight); await tick(); }
+        await tick();
+        if (dirty) render();
+        if (runTimers && timers.size) {
+          const batch = Array.from(timers.entries()); timers.clear();
+          for (const [, fn] of batch) fn();
+          while (inflight.size) { await Promise.allSettled(inflight); await tick(); }
+          await tick();
+          if (dirty) render();
+        } else if (!dirty && !inflight.size) break;
+      }
+      return tree;
+    }
+    const folderSelect = () => findAll(tree, el => el.type === 'select' && String(el.props.id).endsWith('-folder'))[0];
+    const queryInput = () => findAll(tree, el => el.type === 'input' && String(el.props.id).endsWith('-query'))[0];
+    const form = () => findAll(tree, el => el.type === 'form')[0];
+    const button = label => findAll(tree, el => el.type === 'button' && textOf(el) === label)[0];
+    const optionValues = () => findAll(folderSelect(), el => el.type === 'option').map(el => el.props.value);
+    const cleanup = () => { for (const slot of instances.values()) for (const eff of slot.effects) if (eff?.cleanup) eff.cleanup(); instances.clear(); timers.clear(); };
+    render(initialProps);
+    return { render, settle, folderSelect, queryInput, form, button, optionValues, cleanup, get tree() { return tree; } };
+  }
+
+  // Case 1: Empty query + folder-only selection; pausing keeps option aligned, removing clears selection & disables submit.
+  let view = mountSearch({ api, folders: ctx.manager.listFolders(), revision: 0 });
+  try {
+    await view.settle(true);
+    view.folderSelect().props.onChange({ target: { value: folderA.id } });
+    view.render();
+    assert.equal(view.folderSelect().props.value, folderA.id);
+    assert.equal(view.button('搜索正文').props.disabled, false);
+
+    // Paused folder stays listed in <option> with （已暂停）, so UI and value stay aligned.
+    await ctx.manager.setFolderEnabled(folderA.id, false);
+    view.render({ api, folders: ctx.manager.listFolders(), revision: 1 });
+    await view.settle(true);
+    assert.deepEqual(view.optionValues(), ['', folderA.id, folderB.id]);
+    assert.equal(view.folderSelect().props.value, folderA.id);
+    await ctx.manager.setFolderEnabled(folderA.id, true);
+    view.render({ api, folders: ctx.manager.listFolders(), revision: 2 });
+    await view.settle(true);
+
+    // Active paginated search on Folder A before removing Folder A.
+    view.queryInput().props.onChange({ target: { value: '半导体材料' } });
+    view.render();
+    view.form().props.onSubmit({ preventDefault() {} });
+    await view.settle(true);
+    assert.equal(searchCalls.length, 1);
+    assert.equal(searchCalls[0].folderId, folderA.id);
+    assert.ok(view.button('下一组结果'), 'Folder A search should have pagination');
+    assert.match(textOf(view.tree), /找到 22 个命中页/);
+
+    // Remove Folder A: select must reset to "", stale hits/pagination must clear, and refresh must never query deleted Folder A.
+    searchCalls.length = 0;
+    await ctx.manager.removeFolder(folderA.id);
+    view.render({ api, folders: ctx.manager.listFolders(), revision: 3 });
+    assert.deepEqual(view.optionValues(), ['', folderB.id]);
+    assert.equal(view.folderSelect().props.value, '', 'removed folder must reset select value to match 全部目录');
+    assert.equal(view.button('下一组结果'), undefined, 'stale pagination for removed folder must clear immediately');
+    await view.settle(true);
+    assert.equal(searchCalls.length, 0, 'revision refresh after folder removal must not query deleted folderId');
+
+    view.button('刷新检索').props.onClick();
+    await view.settle(true);
+    assert.equal(searchCalls.length, 0, 'manual refresh must not query deleted folderId');
+
+    // Submitting now with "全部目录" visible must query folderId: '' and find Folder B's hit!
+    view.form().props.onSubmit({ preventDefault() {} });
+    await view.settle(true);
+    assert.equal(searchCalls.length, 1);
+    assert.equal(searchCalls[0].folderId, '', 'submitting after folder removal must query all folders');
+    assert.match(textOf(view.tree), /beta\.txt/);
+
+    // Case 2: Empty query + folder-only selection on Folder B, then remove Folder B:
+    // active all-folders request still refreshes on revision 4, while submit disables and blocks empty submit.
+    view.queryInput().props.onChange({ target: { value: '' } });
+    view.folderSelect().props.onChange({ target: { value: folderB.id } });
+    view.render();
+    assert.equal(view.button('搜索正文').props.disabled, false);
+
+    searchCalls.length = 0;
+    await ctx.manager.removeFolder(folderB.id);
+    view.render({ api, folders: ctx.manager.listFolders(), revision: 4 });
+    assert.equal(view.folderSelect().props.value, '');
+    assert.equal(view.button('搜索正文').props.disabled, true, 'empty query + removed folder must disable submit button');
+    await view.settle(true);
+    assert.equal(searchCalls.length, 1, 'existing all-folders request still refreshes on revision bump');
+    assert.equal(searchCalls[0].folderId, '');
+
+    searchCalls.length = 0;
+    view.form().props.onSubmit({ preventDefault() {} });
+    await view.settle(true);
+    assert.equal(searchCalls.length, 0, 'form submit with empty query and removed folder must not call searchDocuments');
+
+    // Case 3: Pure helper contract checks and unaffected selected folder retention when another folder is removed.
+    const folderC = await ctx.manager.addFolder(folderADir), folderD = await ctx.manager.addFolder(folderBDir);
+    await ctx.manager.scanFolder(folderC.id); await ctx.manager.scanFolder(folderD.id);
+    for (const file of ctx.manager.listFiles().files) ctx.manager.parseFile(file.hash);
+    await ctx.manager.whenIdle();
+    view.cleanup();
+    view = mountSearch({ api, folders: ctx.manager.listFolders(), revision: 0 });
+    await view.settle(true);
+    view.folderSelect().props.onChange({ target: { value: folderD.id } });
+    view.queryInput().props.onChange({ target: { value: '半导体材料' } });
+    view.render();
+    view.form().props.onSubmit({ preventDefault() {} });
+    await view.settle(true);
+    searchCalls.length = 0;
+    await ctx.manager.removeFolder(folderC.id);
+    view.render({ api, folders: ctx.manager.listFolders(), revision: 1 });
+    assert.equal(view.folderSelect().props.value, folderD.id, 'removing unrelated folder must preserve selected folder');
+    await view.settle(true);
+    assert.equal(searchCalls.length, 1);
+    assert.equal(searchCalls[0].folderId, folderD.id);
+
+    const helper = loadComponent(path.resolve(__dirname, '../modules/knowledge/components/folder-selection.ts'));
+    assert.equal(helper.resolveSearchFolderId([{ id: 'a' }, { id: 'b' }], 'a'), 'a');
+    assert.equal(helper.resolveSearchFolderId([{ id: 'b' }], 'a'), '');
+    assert.equal(helper.resolveSearchRequest([{ id: 'b' }], { query: 'x', folderId: 'a' }), null);
+    const allReq = { query: 'x', folderId: '' };
+    assert.equal(helper.resolveSearchRequest([{ id: 'b' }], allReq), allReq);
+    assert.equal(helper.canSubmitKnowledgeSearch('   ', 'all', ''), false);
+    assert.equal(helper.canSubmitKnowledgeSearch('   ', 'all', 'b'), true);
+    assert.equal(helper.canSubmitKnowledgeSearch('   ', 'note', ''), true);
+    assert.equal(helper.canSubmitKnowledgeSearch('半导体', 'all', ''), true);
+  } finally {
+    view.cleanup();
+  }
+}));
 })().catch(error => { console.error(error); process.exitCode = 1; });

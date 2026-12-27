@@ -12,6 +12,7 @@ import type { KnowledgeCourse } from '../contracts/analysis/analysis-types';
 import { CURRENT_PARSER_VERSION } from '../contracts/parser/document-types';
 import './knowledge-settings.css';
 import { KnowledgeExplorer } from './KnowledgeExplorer';
+import { resolveAnalysisFolderId } from './folder-selection';
 import type { AssignmentTaskActions } from '../contracts/tasks/assignment-task-types';
 
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : '资料索引操作失败，请重试'; }
@@ -43,6 +44,8 @@ function KnowledgeAdvancedSettings({ api, taskActions }: { api?: KnowledgeDeskto
   const lock = useRef(false);
   const searchId = useId();
   const pageSize = 25;
+  const enabledFolders = folders.filter(folder => folder.enabled);
+  const effectiveAnalysisFolderId = resolveAnalysisFolderId(folders, analysisFolderId);
 
   useEffect(() => {
     if (!api) return;
@@ -53,6 +56,7 @@ function KnowledgeAdvancedSettings({ api, taskActions }: { api?: KnowledgeDeskto
         .then(([nextFolders, nextPage, nextClassifier, nextAnalyzer]) => {
         if (!active) return;
         setFolders(nextFolders); setPage(nextPage); setLoadError(''); setLoading(false);
+        setAnalysisFolderId(current => resolveAnalysisFolderId(nextFolders, current));
         setClassifier(nextClassifier);
         setCourses(nextCourses); setAnalyzer(nextAnalyzer);
         if (offset && offset >= nextPage.total) setOffset(0);
@@ -101,12 +105,15 @@ function KnowledgeAdvancedSettings({ api, taskActions }: { api?: KnowledgeDeskto
       <Button size="sm" variant="outline" disabled={busy || !analyzer.configured} onClick={() => void run(async () => {
         const result = await api.analyzeUnanalyzed({ limit: 20 }); return `本批加入 ${result.queued} 个文件，尚有 ${result.remaining} 个未分析资料。${result.errors.join('；')}`;
       })}>分析未分析资料（最多20）</Button>
-      <label htmlFor={`${searchId}-analysis-folder`}>分析目录</label><select id={`${searchId}-analysis-folder`} value={analysisFolderId} onChange={event => setAnalysisFolderId(event.target.value)}>
-        <option value="">请选择目录</option>{folders.filter(folder => folder.enabled).map(folder => <option key={folder.id} value={folder.id}>{folderName(folder.path)}</option>)}
+      <label htmlFor={`${searchId}-analysis-folder`}>分析目录</label><select id={`${searchId}-analysis-folder`} value={effectiveAnalysisFolderId} onChange={event => setAnalysisFolderId(event.target.value)}>
+        <option value="">请选择目录</option>{enabledFolders.map(folder => <option key={folder.id} value={folder.id}>{folderName(folder.path)}</option>)}
       </select>
-      <Button size="sm" variant="outline" disabled={busy || !analyzer.configured || !analysisFolderId} onClick={() => void run(async () => {
-        const result = await api.analyzeUnanalyzed({ folderId: analysisFolderId, limit: 20 }); return `当前目录本批加入 ${result.queued} 个文件，尚有 ${result.remaining} 个未分析资料。${result.errors.join('；')}`;
-      })}>分析当前目录（最多20）</Button>
+      <Button size="sm" variant="outline" disabled={busy || !analyzer.configured || !effectiveAnalysisFolderId} onClick={() => {
+        if (!effectiveAnalysisFolderId) return;
+        void run(async () => {
+          const result = await api.analyzeUnanalyzed({ folderId: effectiveAnalysisFolderId, limit: 20 }); return `当前目录本批加入 ${result.queued} 个文件，尚有 ${result.remaining} 个未分析资料。${result.errors.join('；')}`;
+        });
+      }}>分析当前目录（最多20）</Button>
     </div>
     <p className="knowledge-help">批量仅处理已解析、当前版本尚无分析记录的资料，每次最多 20 个；失败资料请在文件中单独重试。</p>
     <p className="knowledge-ai-disclosure">AI 分类按需运行：点击“AI 分类”会将标题和最多 8 个非空页的文本片段（最多 14,400 字符）发送到
@@ -123,10 +130,16 @@ function KnowledgeAdvancedSettings({ api, taskActions }: { api?: KnowledgeDeskto
         <div className="knowledge-actions">
           <Button size="sm" variant="outline" disabled={busy || !folder.enabled} onClick={() => void run(() => scan(folder.id))}>重新扫描</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => {
-            await api.setFolderEnabled(folder.id, !folder.enabled); return folder.enabled ? '已暂停该目录索引。' : '已恢复，请重新扫描以更新资料。';
+            const updated = await api.setFolderEnabled(folder.id, !folder.enabled);
+            setFolders(current => current.map(item => item.id === folder.id ? updated : item));
+            if (!updated.enabled) setAnalysisFolderId(current => current === folder.id ? '' : current);
+            return folder.enabled ? '已暂停该目录索引。' : '已恢复，请重新扫描以更新资料。';
           })}>{folder.enabled ? '暂停' : '恢复'}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => {
-            await api.removeFolder(folder.id); return '已移除目录索引，原文件保留。';
+            await api.removeFolder(folder.id);
+            setFolders(current => current.filter(item => item.id !== folder.id));
+            setAnalysisFolderId(current => current === folder.id ? '' : current);
+            return '已移除目录索引，原文件保留。';
           })}>移除索引</Button>
         </div>
       </article>)}
