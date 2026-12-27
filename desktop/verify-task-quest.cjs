@@ -877,3 +877,45 @@ void test('task-board-state helpers enforce UTC+8 4-digit year bounds and form p
     { location: 'top', hiddenEditing: true, deletedEditing: true },
   );
 });
+
+void test('listTasks rejects nonexistent calendar dates and malformed dueBefore while preserving valid leap-year and normal filtering',()=>{
+  const {listTasks}=load(path.resolve(__dirname,'../modules/tasks/read.ts'));
+  const makeTask=(id,dueAt,status='inbox')=>({id,title:id,note:'',source:'个人任务',status,dueAt,createdAt:clock});
+  const snap={revision:7,tasks:[
+    makeTask('leap-before','2024-02-28T23:59:59+08:00'),
+    makeTask('leap-exact','2024-02-29T04:00:00.000Z'),
+    makeTask('leap-after','2024-02-29T12:00:01+08:00'),
+    makeTask('mar1','2026-03-01T00:00:00+08:00','inbox'),
+    makeTask('mar2','2026-03-02T00:00:00+08:00','in_progress'),
+    makeTask('may1','2026-05-01T00:00:00+08:00','inbox'),
+    makeTask('no-due',null,'inbox'),
+    makeTask('bad-due','2026-02-30T00:00:00+08:00','inbox'),
+    makeTask('zoneless-due','2026-03-01','inbox'),
+  ]};
+  for(const bad of [
+    '2026-02-30T00:00:00+08:00',
+    '2026-02-29T12:00:00+08:00',
+    '2026-04-31T23:59:59+08:00',
+    '1900-02-29T00:00:00Z',
+    '2026-06-31T12:00:00+08:00',
+    '0000-01-01T00:00:00+08:00',
+    '2026-03-01',
+    '2026-03-01T12:00:00',
+    '2026-03-01T24:00:00Z',
+    'not-a-date',
+    '',
+    null,
+  ]){
+    assert.throws(()=>listTasks(snap,{dueBefore:bad}),/^Error: 截止时间无效$/,`expected dueBefore=${String(bad)} to fail`);
+  }
+  const leap=listTasks(snap,{dueBefore:'2024-02-29T12:00:00+08:00'});
+  assert.equal(leap.revision,7);
+  assert.deepEqual(leap.tasks.map(item=>item.id),['leap-before','leap-exact']);
+  assert.deepEqual(listTasks(snap,{dueBefore:'2000-02-29T00:00:00Z'}).tasks,[]);
+  assert.deepEqual(listTasks(snap,{dueBefore:'2026-03-01T00:00:00+08:00'}).tasks.map(item=>item.id),['leap-before','leap-exact','leap-after','mar1']);
+  assert.deepEqual(listTasks(snap,{dueBefore:'2026-03-01T16:00:00Z'}).tasks.map(item=>item.id),['leap-before','leap-exact','leap-after','mar1','mar2']);
+  assert.deepEqual(listTasks(snap,{status:'in_progress',dueBefore:'2026-03-02T00:00:00+08:00'}).tasks.map(item=>item.id),['mar2']);
+  assert.deepEqual(listTasks(snap,{id:'mar1',dueBefore:'2026-03-02T00:00:00+08:00'}).tasks.map(item=>item.id),['mar1']);
+  assert.deepEqual(listTasks(snap,{dueBefore:'2026-03-05T00:00:00+08:00'}).tasks.map(item=>item.id),['leap-before','leap-exact','leap-after','mar1','mar2']);
+  assert.equal(listTasks(snap).tasks.length,snap.tasks.length);
+});
