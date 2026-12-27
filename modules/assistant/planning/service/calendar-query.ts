@@ -13,9 +13,15 @@ export async function queryCalendar(input: string, options: PlanningServiceOptio
     const issue = Object.values(state.issues)[0];
     if (issue) return { handled: true, status: 'clarification', reply: issue };
     const day = new Date(`${today}T12:00:00+08:00`).getUTCDay() || 7;
-    const range = state.timeframe ?? (/本周|这周/.test(input)
-      ? { startDate: today, endDate: shiftDate(today, 7 - day) }
-      : { startDate: today, endDate: today });
+    const weekNames = input.match(/(?:下下|上上|下个?|上个?|本|这个?)(?:周|星期|礼拜)(?![一二三四五六日天末])/g) ?? [];
+    if (weekNames.length > 1 || weekNames.length && (state.timeframe || /^(下下|上)/.test(weekNames[0] ?? ""))) {
+      return { handled: true, status: 'clarification', reply: '请确认要查的起止日期，每次最多查询连续 7 天。' };
+    }
+    const range = state.timeframe ?? (weekNames[0]?.startsWith('下')
+      ? { startDate: shiftDate(today, 8 - day), endDate: shiftDate(today, 14 - day) }
+      : weekNames.length
+        ? { startDate: today, endDate: shiftDate(today, 7 - day) }
+        : { startDate: today, endDate: today });
     const snapshot = await options.readContext({ requiredContext: ['calendar'], selectedTaskIds: [] });
     if (!snapshot.calendar) throw new Error('missing calendar');
     const context = readCalendarContext(snapshot.calendar, range);

@@ -71,6 +71,22 @@ test('B: availability queries read Calendar only and never produce a saveable in
   }
 });
 
+test('next week begins Monday in Beijing even on Sundays and year boundaries', async () => {
+  for (const [date, range] of [
+    ['2030-01-01', '2030-01-07 至 2030-01-13'], ['2030-01-06', '2030-01-07 至 2030-01-13'],
+    ['2030-01-31', '2030-02-04 至 2030-02-10'], ['2030-12-29', '2030-12-30 至 2031-01-05'],
+  ]) {
+    const now = () => date + 'T10:00:00+08:00';
+    const result = await runPlanningAgent('看看下周的空闲时间', options({
+      now, readContext: async () => data({ calendar: { capturedAt: now() } }),
+    }));
+    assert.equal(result.status, 'query');
+    assert.ok(result.reply.startsWith(range), result.reply);
+    assert.equal(result.reply.split('00:00–').length - 1, 7);
+  }
+  assert.equal((await runPlanningAgent('查看本周和下周空闲', options())).status, 'clarification');
+});
+
 test('C: support, advice and chat cannot silently become planning, even if a task/deadline is mentioned', async () => {
   for (const [input, intent] of [
     ['最近事情太多了，感觉有点累。', 'support'],
