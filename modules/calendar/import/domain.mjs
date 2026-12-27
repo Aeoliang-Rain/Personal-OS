@@ -26,10 +26,16 @@ export function parseWeekList(input) {
   return [...weeks].sort((a, b) => a - b);
 }
 
+const DAY_NAMES = new Map([
+  ['一', 1], ['二', 2], ['三', 3], ['四', 4], ['五', 5], ['六', 6], ['日', 7], ['天', 7],
+  ['mon', 1], ['monday', 1], ['tue', 2], ['tuesday', 2], ['wed', 3], ['wednesday', 3],
+  ['thu', 4], ['thursday', 4], ['fri', 5], ['friday', 5], ['sat', 6], ['saturday', 6],
+  ['sun', 7], ['sunday', 7],
+]);
+
 export function parseDay(input) {
   const text = clean(input).toLowerCase().replace(/星期|礼拜|周/g, '');
-  const names = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, mon: 1, monday: 1, tue: 2, tuesday: 2, wed: 3, wednesday: 3, thu: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6, sun: 7, sunday: 7 };
-  return names[text] ?? (/^[1-7]$/.test(text) ? Number(text) : null);
+  return DAY_NAMES.get(text) ?? (/^[1-7]$/.test(text) ? Number(text) : null);
 }
 
 export function parsePeriodRange(input) {
