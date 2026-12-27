@@ -331,6 +331,50 @@ test('task titles containing addition words do not become relative-duration inst
   const first = proposal(await runPlanningAgent('帮我安排明天完成加法作业两小时', options({ readContext: async () => data({ tasks: { tasks: [] } }) })));
   assert.equal(first.dialogue.durationMinutes, 120);
 });
+test('compound verbs ending in 加/减 set absolute duration on first turn and follow-ups while explicit delta operators remain relative', async () => {
+  const noTasks = { readContext: async () => data({ tasks: { tasks: [] } }) };
+  const meeting = proposal(await runPlanningAgent('帮我安排明天参加1小时会议，下午', options(noTasks)));
+  assert.equal(meeting.dialogue.durationMinutes, 60);
+  assert.equal(meeting.input.actions[0].date, tomorrow);
+  assert.equal(meeting.input.actions[0].startTime, '12:00');
+  assert.equal(meeting.input.actions[0].endTime, '13:00');
+
+  const interview = proposal(await runPlanningAgent('帮我安排明天参加30分钟面试', options(noTasks)));
+  assert.equal(interview.dialogue.durationMinutes, 30);
+
+  const lab = proposal(await runPlanningAgent('帮我安排明天参加2小时实验', options(noTasks)));
+  assert.equal(lab.dialogue.durationMinutes, 120);
+
+  const extraQa = proposal(await runPlanningAgent('帮我安排明天附加30分钟答疑', options(noTasks)));
+  assert.equal(extraQa.dialogue.durationMinutes, 30);
+
+  const pending = await runPlanningAgent('明天晚上两小时', options({ readContext: () => { throw new Error('unnecessary'); } }));
+  assert.equal(pending.dialogue.durationMinutes, 120);
+  const replaced = proposal(await continueWith('参加30分钟面试', pending, noTasks));
+  assert.equal(replaced.dialogue.durationMinutes, 30);
+  assert.equal(replaced.input.actions[0].startTime, '18:00');
+  assert.equal(replaced.input.actions[0].endTime, '18:30');
+
+  const { updatePlanningDialogue } = loadTs(path.join(__dirname, '../lib/agent/service/planning-dialogue.ts'));
+  for (const phrase of ['改成参加30分钟面试', '改成附加30分钟答疑', '改成追加30分钟实验', '改成削减30分钟复盘', '改成缩减30分钟复盘']) {
+    const updated = updatePlanningDialogue(phrase, pending.dialogue, [], at, true);
+    assert.equal(updated.durationMinutes, 30, phrase);
+  }
+
+  let current = meeting;
+  for (const [followupText, expectedMinutes, expectedEnd] of [
+    ['再加半小时', 90, '13:30'],
+    ['加30分钟', 120, '14:00'],
+    ['增加30分钟', 150, '14:30'],
+    ['加半小时', 180, '15:00'],
+    ['缩短15分钟', 165, '14:45'],
+    ['减30分钟', 135, '14:15'],
+  ]) {
+    current = proposal(await continueWith(followupText, current, noTasks));
+    assert.equal(current.dialogue.durationMinutes, expectedMinutes, followupText);
+    assert.equal(current.input.actions[0].endTime, expectedEnd, followupText);
+  }
+});
 test('a past explicit date without a window keeps the original date clarification', async () => {
   const result = await runPlanningAgent('帮我安排2026-10-19光电子作业', options());
   assert.equal(result.status, 'clarification');
