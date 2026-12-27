@@ -12,7 +12,7 @@ export function prepareEvent(snapshot: CalendarSnapshot, draft: EventDraft, opti
   const event: CalendarEvent = resetCompletionOnReschedule(previous, {
     ...previous, ...draft, ...positionForDate(draft.date), id: options.id, row: nearestSlot(draft.startTime),
     title: draft.title.trim(), note: draft.note.trim(), endDate: draft.endDate || undefined,
-    materialCollectionId: options.materialCollectionId || undefined,
+    materialCollectionId: options.materialCollectionId === undefined ? previous?.materialCollectionId : options.materialCollectionId || undefined,
   });
   const events = previous ? snapshot.events.map(item => item.id === event.id ? event : item) : [...snapshot.events, event];
   validateEventWrites(events, [...snapshot.events], [...snapshot.courses], [...snapshot.annotations], options.now);
