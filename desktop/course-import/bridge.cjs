@@ -2,7 +2,11 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
 
-function registerCourseImport({ app, handle, BrowserWindow, dialog, preview, apply }) {
+function courseImportRuntimeDir(baseDir = __dirname) {
+  return path.join(baseDir, '..', '..', 'desktop-dist', 'course-import');
+}
+
+function registerCourseImport({ handle, BrowserWindow, dialog, preview, apply }) {
   const sessions = new Map();
   const ownerOf = event => {
     const owner = BrowserWindow.fromWebContents(event.sender);
@@ -43,7 +47,7 @@ function registerCourseImport({ app, handle, BrowserWindow, dialog, preview, app
     if (session.status === 'running') throw new Error('课表正在解析');
     if (!headers || typeof headers !== 'object' || JSON.stringify(headers).length > 2000) throw new Error('字段映射无效');
     session.status = 'running'; session.rows = []; session.pages = [];
-    const runtime = app.isPackaged ? path.join(__dirname, '..', 'desktop-dist', 'course-import') : path.join(__dirname, '..', '..', 'desktop-dist', 'course-import');
+    const runtime = courseImportRuntimeDir();
     const run = async () => {
       for (const file of session.files) {
         if (session.status === 'cancelled') return;
@@ -79,4 +83,4 @@ function registerCourseImport({ app, handle, BrowserWindow, dialog, preview, app
   handle('qishi:course-import:apply', (event, input, acceptConflicts) => { ownerOf(event); return apply(input, acceptConflicts); });
   return { close: () => { for (const session of sessions.values()) cancel(session); } };
 }
-module.exports = { registerCourseImport };
+module.exports = { registerCourseImport, courseImportRuntimeDir };
