@@ -247,6 +247,8 @@ function assignmentTaskDraft(source, courses) {
     source:course?.name || source.courseName || '资料库作业',courseKey:course?(course.code?.trim() || course.name.trim() || course.id):'',dueAt:null};
 }
 const assignmentReceipts = new Map();
+// Chromium and Node may round their readings of the same Windows clock differently.
+const assignmentMaxFutureSkewMs = 1000;
 const assignmentRetryWindowMs = 10 * 60_000;
 for (const operation of ['prepare','create','resolve','open']) {
   handleApplicationIpc(`qishi:personal:assignment-task:${operation}`, (event,input)=>{
@@ -269,7 +271,7 @@ for (const operation of ['prepare','create','resolve','open']) {
         if (commandId !== undefined) {
           personalTools.assertLegacy(input, true);
           if (typeof commandId !== 'string' || !/^[0-9a-f-]{36}$/i.test(commandId) ||
-              !Number.isSafeInteger(issuedAt) || issuedAt > now || now - issuedAt >= assignmentRetryWindowMs) {
+              !Number.isSafeInteger(issuedAt) || issuedAt > now + assignmentMaxFutureSkewMs || now - issuedAt >= assignmentRetryWindowMs) {
             throw new Error('作业确认请求已过期，请重新核对来源及任务记录');
           }
           for (const [id, entry] of assignmentReceipts) if (entry.expires <= now) assignmentReceipts.delete(id);

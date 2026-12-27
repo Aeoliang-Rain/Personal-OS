@@ -154,6 +154,7 @@ void (async () => {
           __dirname,
           process,
           Buffer,
+          Date,
           URL,
           AbortController,
           structuredClone,
@@ -420,6 +421,99 @@ void (async () => {
       await ctx.restart();
       await assert.rejects(ctx.call('personal:assignment-task:create', request), /档案代次/);
       assert.equal((await ctx.state()).tasks.length, current.tasks.length + 1);
+    }));
+  void test('assignment confirmation tolerates bounded future clock skew up to +1000ms and rejects out-of-range timestamps', (t) =>
+    fixture(async (ctx) => {
+      const prepared = await ctx.prepare((await ctx.confirmed()).id);
+      const current = await ctx.state();
+      const now = Date.now();
+      const clockMock = t.mock.method(Date, 'now', () => now);
+      const expiredError = /作业确认请求已过期，请重新核对来源及任务记录/;
+      const makeRequest = (issuedAt, extra = {}) => ({
+        source: prepared.source,
+        draft: { title: '时钟容错测试作业' },
+        allowDuplicate: false,
+        commandId: require('node:crypto').randomUUID(),
+        issuedAt,
+        profileGeneration: current.profileGeneration,
+        ...extra,
+      });
+      try {
+        // Reject timestamps beyond +1000ms future skew, expired past timestamps, and non-safe integers.
+        for (const badIssuedAt of [
+          now + 1001,
+          now + 5000,
+          now - 600_000,
+          now - 15 * 60_000 - 1,
+          Number.NaN,
+          Number.POSITIVE_INFINITY,
+          Number.NEGATIVE_INFINITY,
+          now + 0.5,
+        ]) {
+          await assert.rejects(
+            ctx.call(
+              'personal:assignment-task:create',
+              makeRequest(badIssuedAt),
+            ),
+            expiredError,
+          );
+        }
+        assert.equal((await ctx.state()).tasks.length, current.tasks.length);
+
+        // Allow typical renderer clock skew (+500ms ahead of main process).
+        const skewed = await ctx.call(
+          'personal:assignment-task:create',
+          makeRequest(now + 500),
+        );
+        assert.equal(skewed.created, true);
+        assert.equal(
+          (await ctx.state()).tasks.length,
+          current.tasks.length + 1,
+        );
+
+        // Allow exact +1000ms upper boundary and verify receipt replay/expiry window.
+        const boundaryRequest = makeRequest(now + 1000, {
+          allowDuplicate: true,
+          draft: { title: '边界容错独立作业' },
+        });
+        const boundaryResult = await ctx.call(
+          'personal:assignment-task:create',
+          boundaryRequest,
+        );
+        assert.equal(boundaryResult.created, true);
+        assert.notEqual(boundaryResult.task.id, skewed.task.id);
+        assert.equal(
+          (await ctx.state()).tasks.length,
+          current.tasks.length + 2,
+        );
+
+        clockMock.mock.mockImplementation(
+          () => boundaryRequest.issuedAt + 599_999,
+        );
+        const replayed = await ctx.call(
+          'personal:assignment-task:create',
+          boundaryRequest,
+        );
+        assert.equal(replayed.task.id, boundaryResult.task.id);
+        assert.equal(
+          (await ctx.state()).tasks.length,
+          current.tasks.length + 2,
+        );
+
+        clockMock.mock.mockImplementation(
+          () => boundaryRequest.issuedAt + 600_000,
+        );
+        await assert.rejects(
+          ctx.call('personal:assignment-task:create', boundaryRequest),
+          expiredError,
+        );
+        assert.equal(
+          (await ctx.state()).tasks.length,
+          current.tasks.length + 2,
+        );
+      } finally {
+        clockMock.mock.restore();
+      }
     }));
   void test('modified original invalidates source before scan and blocks confirmation without removing task', () =>
     fixture(async (ctx) => {
