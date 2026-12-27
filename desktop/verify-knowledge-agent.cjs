@@ -476,3 +476,92 @@ void test('two unrelated folders can be disabled between validation and refresh 
   assert.equal(reply.citations[0].id, 'E1');
   assert.match(JSON.stringify(fixture.turns[1]), /报告应包含结果分析/);
 });
+
+void test('same-revision source invalidation resets evicted queries while keeping the overview deduplicated', async () => {
+  const filteredCatalog = { data: { total: 1, searchable: 1, documents: [{ title: '课程报告.pdf' }] }, evidence: [] };
+  let searches = 0;
+  const fixture = mock([
+    invoke(call('c1', 'knowledge_catalog', { course: '物理' }), search('s1')),
+    invoke(call('c2', 'knowledge_catalog', { course: '物理' }), search('s2'), call('o2', 'knowledge_catalog', {})),
+    answer('应包含结果分析。[E2]', 'E2'),
+  ], request => {
+    if (request.name === 'knowledge_catalog') return filteredCatalog;
+    return { data: { count: 1 }, evidence: [fragment(++searches === 1 ? 2 : 3)] };
+  });
+  fixture.options.knowledge.checkKnowledgeContext = async ({ sources }) => ({
+    accessRevision, validCitations: [],
+    sourceTitles: sources.map(source => source.pageNumber === 2 ? null : '课程报告.pdf'),
+  });
+  const reply = await fixture.run();
+  assert.equal(fixture.turns[1].messages.filter(m => m.role === 'tool').length, 0);
+  assert.deepEqual(JSON.parse(fixture.turns[1].messages.at(-1).content).overview.evidence, []);
+  const toolResult = id => JSON.parse(fixture.turns[2].messages.find(m => m.tool_call_id === id).content);
+  assert.equal(toolResult('c2').error, undefined);
+  assert.deepEqual(toolResult('c2').data.documents, [{ title: '课程报告.pdf' }]);
+  assert.equal(toolResult('s2').error, undefined);
+  assert.deepEqual(toolResult('s2').evidence.map(item => [item.id, item.page]), [['E2', 3]]);
+  assert.match(toolResult('o2').error, /已执行过相同的查询/);
+  assert.deepEqual(fixture.calls, [
+    { name: 'knowledge_catalog', args: {} },
+    { name: 'knowledge_catalog', args: { course: '物理' } },
+    { name: 'knowledge_search', args: { queries: ['报告'] } },
+    { name: 'knowledge_catalog', args: { course: '物理' } },
+    { name: 'knowledge_search', args: { queries: ['报告'] } },
+  ]);
+  assert.deepEqual(fixture.revisions, [accessRevision, accessRevision, accessRevision]);
+  assert.deepEqual(structuredClone(reply.citations), [{ id: 'E2', page: 3, citationId: 'citation-3', title: '课程报告.pdf' }]);
+});
+
+void test('same-revision history invalidation allows retrying evicted filtered catalog while keeping overview deduplicated', async () => {
+  const filteredCatalog = { data: { total: 1, searchable: 1, documents: [{ title: '课程报告.pdf' }] }, evidence: [] };
+  let checks = 0;
+  const fixture = mock([
+    invoke(call('c1', 'knowledge_catalog', { course: '物理' })),
+    invoke(call('c2', 'knowledge_catalog', { course: '物理' }), call('o2', 'knowledge_catalog', {})),
+    answer('@catalog'),
+  ], () => filteredCatalog);
+  fixture.options.question = '列一下物理资料。';
+  fixture.options.history = [
+    { role: 'user', text: '上轮问题' },
+    { role: 'assistant', text: '上轮回答。[E1]', knowledgeRevision: accessRevision, citations: [{ citationId: 'prior-1', title: '旧资料.pdf' }] },
+  ];
+  fixture.options.knowledge.checkKnowledgeContext = async () => ({
+    accessRevision, sourceTitles: [],
+    validCitations: checks++ === 0 ? [{ citationId: 'prior-1', title: '旧资料.pdf', text: '旧摘录' }] : [],
+  });
+  const reply = await fixture.run();
+  assert.equal(fixture.turns[1].messages.filter(m => m.role === 'tool').length, 0);
+  const toolResult = id => JSON.parse(fixture.turns[2].messages.find(m => m.tool_call_id === id).content);
+  assert.equal(toolResult('c2').error, undefined);
+  assert.match(toolResult('o2').error, /已执行过相同的查询/);
+  assert.match(reply.text, /课程报告\.pdf/);
+  assert.deepEqual(fixture.calls, [
+    { name: 'knowledge_catalog', args: {} },
+    { name: 'knowledge_catalog', args: { course: '物理' } },
+    { name: 'knowledge_catalog', args: { course: '物理' } },
+  ]);
+});
+
+void test('same-revision title change allows retrying evicted knowledge_read while keeping overview deduplicated', async () => {
+  let checks = 0;
+  const fixture = mock([
+    invoke(search('s1')),
+    invoke(call('r1', 'knowledge_read', { evidenceId: 'E1', direction: 'after', maxCharacters: 300 })),
+    invoke(call('r2', 'knowledge_read', { evidenceId: 'E1', direction: 'after', maxCharacters: 300 }), call('o2', 'knowledge_catalog', {})),
+    answer('应包含结果分析。[E1]', 'E1'),
+  ], request => request.name === 'knowledge_read'
+    ? { data: { after: '补充上下文' }, evidence: [{ ...fragment(2), title: checks >= 3 ? '副本报告.pdf' : '课程报告.pdf' }] }
+    : { data: { count: 1 }, evidence: [fragment(2)] });
+  fixture.options.knowledge.checkKnowledgeContext = async ({ sources }) => {
+    const check = ++checks;
+    return { accessRevision, validCitations: [], sourceTitles: sources.map(() => (check >= 3 ? '副本报告.pdf' : '课程报告.pdf')) };
+  };
+  const reply = await fixture.run();
+  assert.equal(fixture.turns[2].messages.filter(m => m.role === 'tool').length, 0);
+  assert.equal(JSON.parse(fixture.turns[2].messages.at(-1).content).overview.evidence[0].title, '副本报告.pdf');
+  const toolResult = id => JSON.parse(fixture.turns[3].messages.find(m => m.tool_call_id === id).content);
+  assert.equal(toolResult('r2').error, undefined);
+  assert.equal(toolResult('r2').data.after, '补充上下文');
+  assert.match(toolResult('o2').error, /已执行过相同的查询/);
+  assert.deepEqual(structuredClone(reply.citations), [{ id: 'E1', page: 2, citationId: 'citation-2', title: '副本报告.pdf' }]);
+});
