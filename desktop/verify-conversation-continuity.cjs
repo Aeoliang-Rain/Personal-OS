@@ -139,6 +139,17 @@ test('E: multiple matching titles and courses are disambiguated within the origi
   assert.equal(result.input.actions[0].startTime, '10:00');
 });
 
+test('short evening aliases keep the same window, clipped to the future', async () => {
+  for (const [alias, full] of [['今晚', '今天晚上'], ['明晚', '明天晚上']]) {
+    const inspect = async word => (await runPlanningAgent('查看' + word + '的空闲时间', options())).reply;
+    const result = await inspect(alias);
+    assert.equal(result, await inspect(full));
+    assert.match(result, /18:00–/);
+  }
+  const result = await runPlanningAgent('查看今晚的空闲时间', options({ now: () => '2026-10-20T20:00:00+08:00' }));
+  assert.match(result.reply, /20:01–/);
+});
+
 test('F: no-solution retains requirements and rereads facts after changing only the time window', async () => {
   let reads = 0;
   const readContext = async () => { reads++; return data({ calendar: { events: [{ id: 'busy', title: '会议', date: tomorrow, startTime: '18:00', endTime: '00:00' }] } }); };
