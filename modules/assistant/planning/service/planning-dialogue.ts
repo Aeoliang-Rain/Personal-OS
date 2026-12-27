@@ -341,9 +341,17 @@ export function reflectPlanningDraft(state: PlanningDialogue | null, actions: re
   const priorLocal = new Date(Date.parse(state.draft.startAt) + 8 * 3600000).toISOString();
   const dateChanged = action.date !== priorLocal.slice(0, 10);
   const timeChanged = action.startTime !== priorLocal.slice(11, 16);
+  const windowEnd = state.dailyWindow?.endTime ?? '00:00';
+  const windowEnclosesDraft = windowEnd === '00:00'
+    || (endDate === action.date && action.endTime !== '00:00' && windowEnd > action.startTime && windowEnd >= action.endTime);
+  const dailyWindow = timeChanged
+    ? { startTime: action.startTime, endTime: windowEnclosesDraft ? windowEnd : '00:00' }
+    : state.dailyWindow && !windowEnclosesDraft
+      ? { startTime: state.dailyWindow.startTime, endTime: '00:00' }
+      : state.dailyWindow;
   return { ...state, issues,
     timeframe: dateChanged ? { startDate: action.date, endDate: action.date } : state.timeframe,
-    dailyWindow: timeChanged ? { startTime: action.startTime, endTime: state.dailyWindow?.endTime ?? '00:00' } : state.dailyWindow,
+    dailyWindow,
     durationMinutes: minutes !== state.draft.durationMinutes ? minutes : state.durationMinutes,
     effectiveDurationMinutes: minutes,
     notBefore: dateChanged || timeChanged ? null : state.notBefore,

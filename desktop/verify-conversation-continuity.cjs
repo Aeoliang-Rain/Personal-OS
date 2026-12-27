@@ -354,3 +354,73 @@ test('card edits remain part of the same dialogue; duration follow-up uses the v
   const editExpired = reflectPlanningDraft(expired, [{ ...first.input.actions[0], startTime: '' }]);
   assert.equal(reflectPlanningDraft(editExpired, first.input.actions).draft.status, 'invalid', 'card repair cannot revive expired evidence');
 });
+
+test('card edits outside or straddling dailyWindow widen window endTime while in-window edits preserve it', async () => {
+  const { reflectPlanningDraft } = loadTs(path.join(__dirname, '../lib/agent/service/planning-dialogue.ts'));
+  const morning = proposal(await runPlanningAgent('帮我安排明天上午光电子作业一小时', options()));
+  assert.deepEqual(morning.dialogue.dailyWindow, { startTime: '08:00', endTime: '12:00' });
+  assert.equal(morning.input.actions[0].startTime, '08:00');
+  assert.equal(morning.input.actions[0].endTime, '09:00');
+
+  // Moving draft past window end (14:00-15:00) must widen dailyWindow.endTime to 00:00 instead of creating an inverted window.
+  const movedPast = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], startTime: '14:00', endTime: '15:00' }]);
+  assert.deepEqual(movedPast.dailyWindow, { startTime: '14:00', endTime: '00:00' });
+  const expandedPast = proposal(await continueWith('再加半小时', { ...morning, dialogue: movedPast }));
+  assert.equal(expandedPast.input.actions[0].startTime, '14:00');
+  assert.equal(expandedPast.input.actions[0].endTime, '15:30');
+  const regeneratedPast = proposal(await continueWith('重新生成', { ...morning, dialogue: movedPast }));
+  assert.equal(regeneratedPast.input.actions[0].startTime, '14:00');
+  assert.equal(regeneratedPast.input.actions[0].endTime, '15:00');
+  const laterPast = proposal(await continueWith('晚一点', { ...morning, dialogue: movedPast }));
+  assert.equal(laterPast.input.actions[0].startTime, '14:30');
+  assert.equal(laterPast.input.actions[0].endTime, '15:30');
+
+  // Moving draft to start exactly at window end (12:00-13:00) must also widen endTime.
+  const atBoundary = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], startTime: '12:00', endTime: '13:00' }]);
+  assert.deepEqual(atBoundary.dailyWindow, { startTime: '12:00', endTime: '00:00' });
+  const regeneratedBoundary = proposal(await continueWith('重新生成', { ...morning, dialogue: atBoundary }));
+  assert.equal(regeneratedBoundary.input.actions[0].startTime, '12:00');
+  assert.equal(regeneratedBoundary.input.actions[0].endTime, '13:00');
+
+  // Straddling window end (11:30-12:30) must widen endTime so regeneration does not fail with insufficient_contiguous_time.
+  const straddling = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], startTime: '11:30', endTime: '12:30' }]);
+  assert.deepEqual(straddling.dailyWindow, { startTime: '11:30', endTime: '00:00' });
+  const regeneratedStraddling = proposal(await continueWith('重新生成', { ...morning, dialogue: straddling }));
+  assert.equal(regeneratedStraddling.input.actions[0].startTime, '11:30');
+  assert.equal(regeneratedStraddling.input.actions[0].endTime, '12:30');
+  const expandedStraddling = proposal(await continueWith('再加半小时', { ...morning, dialogue: straddling }));
+  assert.equal(expandedStraddling.input.actions[0].startTime, '11:30');
+  assert.equal(expandedStraddling.input.actions[0].endTime, '13:00');
+
+  // Extending only endTime past window end (08:00-13:00) must widen endTime while keeping startTime.
+  const extendedEnd = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], endTime: '13:00' }]);
+  assert.deepEqual(extendedEnd.dailyWindow, { startTime: '08:00', endTime: '00:00' });
+  const regeneratedExtended = proposal(await continueWith('重新生成', { ...morning, dialogue: extendedEnd }));
+  assert.equal(regeneratedExtended.input.actions[0].startTime, '08:00');
+  assert.equal(regeneratedExtended.input.actions[0].endTime, '13:00');
+
+  // Midnight rollover (23:00-00:00) with implicit or explicit next-day endDate must widen endTime to 00:00.
+  const midnightImplicit = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], startTime: '23:00', endTime: '00:00', endDate: '' }]);
+  assert.deepEqual(midnightImplicit.dailyWindow, { startTime: '23:00', endTime: '00:00' });
+  const midnightRegen = proposal(await continueWith('重新生成', { ...morning, dialogue: midnightImplicit }));
+  assert.equal(midnightRegen.input.actions[0].startTime, '23:00');
+  assert.equal(midnightRegen.input.actions[0].endTime, '00:00');
+  assert.equal(midnightRegen.input.actions[0].endDate, '2026-10-22');
+  const midnightExplicit = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], startTime: '23:00', endTime: '00:00', endDate: '2026-10-22' }]);
+  assert.deepEqual(midnightExplicit.dailyWindow, { startTime: '23:00', endTime: '00:00' });
+
+  // Cross-day edit past midnight (23:00 to next-day 01:00) must widen even when prior windowEnd (06:00) lexically exceeds 01:00.
+  const dawn = proposal(await runPlanningAgent('帮我安排明天凌晨光电子作业一小时', options()));
+  assert.deepEqual(dawn.dialogue.dailyWindow, { startTime: '00:00', endTime: '06:00' });
+  const crossDay = reflectPlanningDraft(dawn.dialogue, [{ ...dawn.input.actions[0], startTime: '23:00', endDate: '2026-10-22', endTime: '01:00' }]);
+  assert.deepEqual(crossDay.dailyWindow, { startTime: '23:00', endTime: '00:00' });
+
+  // Editing within the existing morning window (09:00-10:00) must preserve endTime: '12:00'.
+  const withinWindow = reflectPlanningDraft(morning.dialogue, [{ ...morning.input.actions[0], startTime: '09:00', endTime: '10:00' }]);
+  assert.deepEqual(withinWindow.dailyWindow, { startTime: '09:00', endTime: '12:00' });
+  const expandedWithin = proposal(await continueWith('再加半小时', { ...morning, dialogue: withinWindow }));
+  assert.equal(expandedWithin.input.actions[0].startTime, '09:00');
+  assert.equal(expandedWithin.input.actions[0].endTime, '10:30');
+  assert.deepEqual(expandedWithin.dialogue.dailyWindow, { startTime: '09:00', endTime: '12:00' });
+});
+
