@@ -159,4 +159,51 @@ void (async () => {
     const { id } = await ctx.add(['', '今天介绍作业安排，参考答案将在下周公布。', 'Exercises are discussed in the textbook.', '普通正文']);
     assert.deepEqual(await ctx.manager.detectAssignmentSections(id), []);
   }));
+  void test('compound solution/answer-key headings (including spaced Chinese headers) classify as solution and split from assignments', () => fixture(async ctx => {
+    const headings = ['习题解答', '课后习题解答', '作业答案', '课后作业参考答案', '习 题 解 答', '课 后 习 题 解 答', '作 业 答 案', '作业 1 参考答案', '习题解答与解析', 'Homework Solutions', 'Solutions to Exercises', 'Solutions to Homework and Exercises'];
+    for (let index = 0; index < headings.length; index++) {
+      const title = headings[index];
+      const { id } = await ctx.add([title, '1. 解：由高斯定理可得'], `sol-${index}.pdf`);
+      const sections = await ctx.manager.detectAssignmentSections(id);
+      assert.equal(sections.length, 1, `expected 1 section for "${title}"`);
+      assert.equal(sections[0].sectionType, 'solution', `expected "${title}" to classify as solution`);
+      assert.equal(sections[0].pageStart, 1);
+      assert.equal(sections[0].pageEnd, 2);
+    }
+    const splitPages = await ctx.add(['课后作业\n1. 求磁场', '作业答案\n1. 解：B = 0'], 'split-pages.pdf');
+    assert.deepEqual((await ctx.manager.detectAssignmentSections(splitPages.id)).map(s => [s.sectionType, s.pageStart, s.pageEnd]), [['assignment', 1, 1], ['solution', 2, 2]]);
+    const samePage = await ctx.add('课后习题\n1. 求通量\n课后习题解答\n1. 解：Φ = BS', 'same-page-sol.md');
+    const samePageSections = await ctx.manager.detectAssignmentSections(samePage.id);
+    assert.deepEqual(samePageSections.map(s => s.sectionType), ['exercise', 'solution']);
+    assert.equal(samePageSections[0].locator.ranges[0].location.endOffset, samePageSections[1].locator.ranges[0].location.startOffset);
+  }));
+  void test('spaced and explicit combined headings classify as mixed', () => fixture(async ctx => {
+    const headings = ['作 业 与 答 案', '习 题 与 参 考 答 案', '课 后 作 业 及 答 案', '作业（含答案）', '作业（含解析）', '作业与习题及答案', 'Homework and Solutions', 'Exercises & Answers'];
+    for (let index = 0; index < headings.length; index++) {
+      const title = headings[index];
+      const { id } = await ctx.add([title, '1. Explain and check'], `mixed-${index}.pdf`);
+      const sections = await ctx.manager.detectAssignmentSections(id);
+      assert.equal(sections.length, 1, `expected 1 section for "${title}"`);
+      assert.equal(sections[0].sectionType, 'mixed', `expected "${title}" to classify as mixed`);
+    }
+  }));
+  void test('pure assignment and exercise documents remain unaffected; solution prose mentions do not false-positive', () => fixture(async ctx => {
+    const pureCases = [
+      ['课后作业', 'assignment'],
+      ['作业 1', 'assignment'],
+      ['作业：请独立完成，不要看答案', 'assignment'],
+      ['作业1（含解析几何题目）', 'assignment'],
+      ['Homework: do not copy solutions', 'assignment'],
+      ['课 后 习 题', 'exercise'],
+    ];
+    for (let index = 0; index < pureCases.length; index++) {
+      const [title, expected] = pureCases[index];
+      const { id } = await ctx.add([title, '1. 推导波动方程\n2. 计算磁场分布'], `pure-${index}.pdf`);
+      const sections = await ctx.manager.detectAssignmentSections(id);
+      assert.equal(sections.length, 1, `expected 1 section for "${title}"`);
+      assert.equal(sections[0].sectionType, expected, `expected "${title}" to remain ${expected}`);
+    }
+    const prose = await ctx.add(['作业答案将在下周公布', '习题解答见教材附录', '课后习题解答将于周五上传', '课后作业要求', '解析几何', 'Homework solutions will be posted next week'], 'prose-only.pdf');
+    assert.deepEqual(await ctx.manager.detectAssignmentSections(prose.id), []);
+  }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
