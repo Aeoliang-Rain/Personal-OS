@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -8,7 +9,7 @@ const { parseWeekList, parseDay, DEFAULT_PERIOD_MAP, buildImportPreview } = requ
 const { courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
 const { parseTable } = require('./course-import/tables.cjs');
 const { csvRows, decodeCsv } = require('./course-import/parsers.cjs');
-const { registerCourseImport } = require('./course-import/bridge.cjs');
+const { registerCourseImport, courseImportRuntimeDir } = require('./course-import/bridge.cjs');
 
 function loadTs(file) {
   const absolute = path.resolve(__dirname, file), exports = {};
@@ -131,5 +132,62 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   handlers.get('qishi:course-import:cancel')(event, selected.id);
   assert.throws(() => handlers.get('qishi:course-import:status')(event, selected.id), /会话已关闭/); api.close();
   pass('IPC main-frame ownership, extension allowlist and cancellation removes session');
+
+  const bridgeSource = fs.readFileSync(path.join(__dirname, 'course-import/bridge.cjs'), 'utf8');
+  const root = path.resolve(__dirname, '..');
+  const asarRoot = path.join(fixture, 'resources', 'app.asar');
+  const loadBridge = (workerCalls, bridgeDir) => {
+    const filename = path.join(bridgeDir, 'bridge.cjs');
+    const loaded = { exports: {} };
+    class FakeWorker extends EventEmitter {
+      constructor(scriptPath, options) {
+        super();
+        workerCalls.push({ scriptPath, options });
+        queueMicrotask(() => this.emit('message', { result: { rows: [], pages: [] } }));
+      }
+      terminate() { return Promise.resolve(0); }
+    }
+    vm.runInThisContext(`(function(exports,require,module,__filename,__dirname){${bridgeSource}\n})`, { filename })(
+      loaded.exports,
+      name => (name === 'node:worker_threads' ? { Worker: FakeWorker } : require(name)),
+      loaded,
+      filename,
+      bridgeDir,
+    );
+    return loaded.exports;
+  };
+  for (const [isPackaged, baseRoot] of [[false, root], [true, root], [true, asarRoot]]) {
+    const workerCalls = [];
+    const bridgeModule = loadBridge(workerCalls, path.join(baseRoot, 'desktop', 'course-import'));
+    const bridgeHandlers = new Map();
+    const bridgeApi = bridgeModule.registerCourseImport({
+      app: { isPackaged },
+      handle: (name, fn) => bridgeHandlers.set(name, fn),
+      BrowserWindow: { fromWebContents: sender => sender === owner.webContents ? owner : null },
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(fixture, 'fake.xlsx')] }) },
+      preview: () => {},
+      apply: () => {},
+    });
+    try {
+      const job = await bridgeHandlers.get('qishi:course-import:select')(event);
+      bridgeHandlers.get('qishi:course-import:start')(event, job.id, {});
+      let status = bridgeHandlers.get('qishi:course-import:status')(event, job.id);
+      for (let i = 0; i < 20 && status.status === 'running'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        status = bridgeHandlers.get('qishi:course-import:status')(event, job.id);
+      }
+      const expectedRuntime = path.join(baseRoot, 'desktop-dist', 'course-import');
+      assert.equal(status.status, 'done');
+      assert.equal(workerCalls.length, 1);
+      assert.equal(workerCalls[0].scriptPath, path.join(expectedRuntime, 'parser-worker.cjs'));
+      assert.equal(workerCalls[0].options.workerData.options.runtime, expectedRuntime);
+    } finally {
+      bridgeApi.close();
+    }
+  }
+  assert.equal(typeof courseImportRuntimeDir, 'function');
+  assert.equal(courseImportRuntimeDir(), path.join(root, 'desktop-dist', 'course-import'));
+  assert.equal(courseImportRuntimeDir(path.join(asarRoot, 'desktop', 'course-import')), path.join(asarRoot, 'desktop-dist', 'course-import'));
+  pass('course-import bridge resolves <root>/desktop-dist/course-import/parser-worker.cjs for both packaged and unpackaged runs');
   fs.writeFileSync(path.join(output, 'core-results.json'), JSON.stringify({ passed: true, results: testResults }, null, 2));
 })().catch(error => { console.error(error); process.exitCode = 1; });
