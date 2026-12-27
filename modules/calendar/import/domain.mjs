@@ -33,9 +33,23 @@ export function parseDay(input) {
 }
 
 export function parsePeriodRange(input) {
-  const text = clean(input).replace(/[第节\s]/g, '').replace(/[–—~～至,，]/g, '-');
-  const match = text.match(/^(\d{1,2})(?:-(\d{1,2}))?$/);
-  return match ? [Number(match[1]), Number(match[2] ?? match[1])] : null;
+  const text = clean(input).replace(/[第节]/g, ' ').trim().replace(/\s*([-–—~～至,，、])\s*/g, '$1');
+  if (!text) return null;
+  const range = text.match(/^(\d{1,2})[-–—~～至](\d{1,2})$/);
+  if (range) {
+    const start = Number(range[1]), end = Number(range[2]);
+    return start >= 1 && start <= end && end <= 24 ? [start, end] : null;
+  }
+  if (/^\d{1,2}(?:[,，、]\d{1,2})+$/.test(text) || /^\d{1,2}(?:\s+\d{1,2})+$/.test(text)) {
+    const list = text.split(/[,，、\s]+/).map(Number);
+    return list.length >= 2 && list[0] >= 1 && list[list.length - 1] <= 24 && list.every((n, i) => i === 0 || n === list[i - 1] + 1)
+      ? [list[0], list[list.length - 1]] : null;
+  }
+  if (/^\d{1,2}$/.test(text)) {
+    const period = Number(text);
+    return period >= 1 && period <= 24 ? [period, period] : null;
+  }
+  return null;
 }
 
 export function readPeriodMap(raw) {

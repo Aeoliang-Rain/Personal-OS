@@ -5,9 +5,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
-const { parseWeekList, parseDay, DEFAULT_PERIOD_MAP, buildImportPreview } = require('./course-import/domain.mjs');
+const { parseWeekList, parseDay, parsePeriodRange, DEFAULT_PERIOD_MAP, buildImportPreview } = require('./course-import/domain.mjs');
 const { courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
-const { parseTable } = require('./course-import/tables.cjs');
+const { parseTable, spatialTable } = require('./course-import/tables.cjs');
 const { csvRows, decodeCsv } = require('./course-import/parsers.cjs');
 const { registerCourseImport, courseImportRuntimeDir } = require('./course-import/bridge.cjs');
 
@@ -28,6 +28,14 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   assert.deepEqual(parseWeekList('1-3,5,7-8'), [1, 2, 3, 5, 7, 8]);
   for (const value of ['1-31', '4-2', '单周', '1-8单双', '1-16x']) assert.throws(() => parseWeekList(value));
   for (const [value, expected] of [['Monday', 1], ['Tuesday', 2], ['星期三', 3], ['日', 7]]) assert.equal(parseDay(value), expected);
+  for (const [value, expected] of [
+    ['1,2,3节', [1, 3]], ['第1、2、3、4节', [1, 4]], ['1、2节', [1, 2]], ['1, 2, 3', [1, 3]],
+    ['3-4', [3, 4]], ['3~4', [3, 4]], ['第3～4节', [3, 4]], ['第 5 至 6 节', [5, 6]], ['3-3', [3, 3]],
+    ['1', [1, 1]], ['24', [24, 24]], ['第12节', [12, 12]], ['1 2', [1, 2]], ['1 2 3', [1, 3]], ['第1 2节', [1, 2]],
+  ]) assert.deepEqual(parsePeriodRange(value), expected, `parsePeriodRange(${JSON.stringify(value)})`);
+  for (const value of ['1,3', '1,1', '1,2,4', '3,2,1', '1 3', '1 1', '4-1', '0', '0-2', '25', '1-25', '99', '23,24,25', '1-2-3', '', null]) {
+    assert.equal(parsePeriodRange(value), null, `parsePeriodRange(${JSON.stringify(value)}) should be null`);
+  }
   const empty = { courses: [], events: [], annotations: [], calendarRevision: 0 };
   assert.throws(() => buildImportPreview(empty, request([row('a')], 'add', { ...config, confirmed: false })), /核对/);
   for (const change of [{ name: '' }, { day: '' }, { weeksText: '' }, { startPeriod: 2 }, { endPeriod: 25 }, { semesterStart: '2027-01-05' }]) {
@@ -38,14 +46,40 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   assert.equal(combined.courses[0].time, '08:30–11:55');
   const single = buildImportPreview(empty, request([row('single', { startPeriod: 2, endPeriod: 2 })], 'add', { ...config, periodMap: '2 09:15-10:00' }));
   assert.equal(single.courses[0].time, '09:15–10:00');
-  pass('odd/even and disjoint teaching weeks; weekday aliases; missing fields and exact period mapping without guessed times');
+  pass('odd/even and disjoint teaching weeks; weekday aliases; strict period ranges; missing fields and exact period mapping without guessed times');
 
   const table = parseTable({ rows: [['课程', '教师', '星期', '节次', '教室', '周次'], ['合成课程', '测试教师', '1,3', '1-2', 'A', '1-8'], ['', '', '', '', 'B', '9-16']],
     merges: [{ s: { r: 1, c: 0 }, e: { r: 2, c: 0 } }, { s: { r: 1, c: 1 }, e: { r: 2, c: 1 } }, { s: { r: 1, c: 2 }, e: { r: 2, c: 2 } }, { s: { r: 1, c: 3 }, e: { r: 2, c: 3 } }], source: { file: 'fixture.xlsx' } });
   assert.equal(table.rows.length, 4); assert.equal(table.rows[3].location, 'B'); assert.equal(table.rows[3].day, 3);
+  const multiPeriodTable = parseTable({ rows: [
+    ['课程', '教师', '星期', '节次', '教室', '周次'],
+    ['实验课', '陈老师', '周二', '1,2,3节', 'C101', '1-8'],
+    ['设计课', '王老师', '周四', '第1、2、3、4节', 'C102', '1-8'],
+    ['无效节次课', '李老师', '周五', '1,3', 'C103', '1-8'],
+  ], source: { file: 'periods.csv' } });
+  assert.equal(multiPeriodTable.rows[0].startPeriod, 1); assert.equal(multiPeriodTable.rows[0].endPeriod, 3);
+  assert.equal(multiPeriodTable.rows[1].startPeriod, 1); assert.equal(multiPeriodTable.rows[1].endPeriod, 4);
+  assert.equal(multiPeriodTable.rows[2].startPeriod, ''); assert.equal(multiPeriodTable.rows[2].endPeriod, '');
+  const gridWithMultiPeriod = parseTable({ rows: [['节次', '星期一', '星期二'], ['1,2,3节', '物理实验\n1-8周', '']], source: { file: 'grid.xlsx' } });
+  assert.equal(gridWithMultiPeriod.rows.length, 1);
+  assert.equal(gridWithMultiPeriod.rows[0].startPeriod, 1); assert.equal(gridWithMultiPeriod.rows[0].endPeriod, 3);
+  const spatialGrid = spatialTable([
+    { text: '节次', x: 10, y: 10, h: 12, w: 30 }, { text: '星期一', x: 120, y: 10, h: 12, w: 40 }, { text: '星期二', x: 240, y: 10, h: 12, w: 40 },
+    { text: '1-2', x: 10, y: 40, h: 12, w: 30 }, { text: '高等数学', x: 120, y: 40, h: 12, w: 50 },
+    { text: '99', x: 10, y: 60, h: 12, w: 20 }, { text: '1-8周', x: 120, y: 60, h: 12, w: 40 },
+    { text: '0', x: 10, y: 80, h: 12, w: 12 }, { text: 'A101', x: 120, y: 80, h: 12, w: 35 },
+    { text: '3,4,5节', x: 10, y: 110, h: 12, w: 45 }, { text: '物理实验', x: 120, y: 110, h: 12, w: 50 },
+  ], { file: 'scan.pdf', page: 1 });
+  assert.equal(spatialGrid.rows.length, 3);
+  assert.equal(spatialGrid.rows[1][0], '1-2\n99\n0');
+  assert.equal(spatialGrid.rows[1][1], '高等数学\n1-8周\nA101');
+  assert.equal(spatialGrid.rows[2][0], '3,4,5节');
+  const parsedSpatialGrid = parseTable(spatialGrid);
+  assert.equal(parsedSpatialGrid.rows.length, 2);
+  assert.equal(parsedSpatialGrid.rows[1].startPeriod, 3); assert.equal(parsedSpatialGrid.rows[1].endPeriod, 5);
   assert.deepEqual(csvRows('Course;Day;Period\r\n"Course;\nTwo";1;1-2'), [['Course', 'Day', 'Period'], ['Course;\nTwo', '1', '1-2']]);
   assert.equal(decodeCsv(Buffer.from('\ufeff课程,周次', 'utf16le')), '课程,周次');
-  pass('merged field cells, multiple meetings and classroom changes; quoted multiline CSV and UTF-16 BOM');
+  pass('merged field cells, multiple meetings, multi-period specs and classroom changes; quoted multiline CSV and UTF-16 BOM');
   const source = { file: 'ocr.png', contentHash: 'a'.repeat(64), recordKey: '0:0' };
   const corrected = buildImportPreview(empty, request([row('corrected', { location: 'I301', source })]));
   const repeated = buildImportPreview({ ...empty, courses: corrected.courses }, request([row('repeat', { location: '1301', source: { ...source, file: 'renamed.png' } })]));
