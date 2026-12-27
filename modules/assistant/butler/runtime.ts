@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../chat-message';
+import { scopeButlerMessage, type ChatMessage } from '../chat-message';
 import type { Action, Control, JobInput, JobResult, JobSpec, Proposal, Question, RouteInput, RunView, Specialist, Status } from './contracts';
 import { validateActions } from './router';
 
@@ -24,7 +24,7 @@ export type RuntimePorts = {
 type Job = {
   spec: JobSpec; status: Status; updates: string[]; attempt: number;
   sensitive?: boolean; controller?: AbortController; progress?: string; question?: Question; tried: Set<string>;
-  output?: Dependency; error?: string; helper?: JobInput['helper']; consumed?: boolean;
+  output?: Dependency; error?: string; helper?: JobInput['helper']; staging?: boolean;
 };
 type Run = {
   runId: string; revision: number; goal: string; status: Status;
@@ -46,7 +46,12 @@ function jobsFrom(specs: JobSpec[], previous?: Run, update?: string) {
   }
   return jobs;
 }
-const readyProposal = (job: Job) => !job.consumed && job.output?.result.proposal;
+const pendingProposal = (job: Job) => job.output?.result.proposal;
+
+function releaseProposal(job: Job) {
+  const output = job.output;
+  if (output) job.output = { ...output, result: { ...output.result, proposal: undefined } };
+}
 
 function view(run: Run): RunView {
   const jobs = [...run.jobs.values()];
@@ -68,7 +73,7 @@ function view(run: Run): RunView {
     jobs: jobs.map(({ spec, status }) => ({ id: spec.id, role: spec.role, status })),
     questions: jobs.flatMap(job => job.question && running(run.status) ? [job.question] : []),
     detail, citations,
-    hasProposal: run.status === 'succeeded' && jobs.some(readyProposal),
+    hasProposal: run.status === 'succeeded' && jobs.some(pendingProposal),
   };
 }
 
@@ -110,7 +115,7 @@ export class ButlerRuntime {
     this.ports.event?.({ type, runId: run.runId, jobId: job.spec.id, attemptId: job.attempt, revision: run.revision });
   }
   private reply(text: string, citations?: RunView['citations']) {
-    if (this.current()) this.ports.message({ role: 'assistant', butler: true, text, ...(citations?.length && { citations }) });
+    if (this.current()) this.ports.message(scopeButlerMessage({ role: 'assistant', butler: true, text, ...(citations?.length && { citations }) }));
   }
   private input(text: string, targetId?: string): RouteInput {
     const runs = [...this.runs.values()].reverse().map(run => {
@@ -122,7 +127,7 @@ export class ButlerRuntime {
   }
   send(text: string, targetId?: string) {
     if (!this.current() || !text.trim()) return Promise.resolve();
-    this.ports.message({ role: 'user', butler: true, text });
+    this.ports.message(scopeButlerMessage({ role: 'user', butler: true, text }));
     this.tail = this.tail.then(() => this.interpret(text.trim(), targetId)).catch(() => {
       this.reply('管家未能处理这条消息，请检查连接或补充具体要求后再试。');
     });
@@ -154,7 +159,7 @@ export class ButlerRuntime {
     const removable = [...this.runs.values()].filter(run => terminal(run.status)
       && !view(run).hasProposal && !actions.some(a => 'runId' in a && a.runId === run.runId));
     if (this.runs.size + add - removable.length > 16) {
-      this.reply('未处理的任务已满，请先完成或取消一项任务。');
+      this.reply('任务已满。请先完成或取消未结束的任务，或在任务卡上查看排程草案、清理失效草案。');
       return;
     }
     while (this.runs.size + add > 16) this.runs.delete(removable.shift()!.runId);
@@ -363,17 +368,42 @@ export class ButlerRuntime {
     return true;
   }
 
+  // Local task-card command only. Check every candidate before changing any of
+  // them so a failed authorization lookup leaves the entire batch untouched.
+  async clearInvalidProposals(runId: string) {
+    const run = this.runs.get(runId);
+    if (!run || run.status !== 'succeeded' || !this.current()) return 0;
+    const revision = run.revision;
+    const checks = await Promise.all([...run.jobs.values()].map(async job => {
+      const output = job.output;
+      if (!output?.result.proposal || job.staging) return;
+      if (await this.ports.valid(output.scope) === false) return { job, output };
+    }));
+    if (!this.current() || this.runs.get(runId) !== run || run.revision !== revision) return 0;
+    let cleared = 0;
+    for (const check of checks) {
+      if (!check || check.job.staging || check.job.output !== check.output) continue;
+      releaseProposal(check.job);
+      cleared++;
+    }
+    if (cleared) this.changed();
+    return cleared;
+  }
+
   async offerProposal(runId: string, stage: (proposal: Proposal) => Promise<void>) {
     const run = this.runs.get(runId);
     if (!run || run.status !== 'succeeded') return false;
-    const job = [...run.jobs.values()].find(readyProposal);
-    const proposal = job?.output?.result.proposal;
-    if (!proposal || !job?.output || !this.current()) return false;
+    const job = [...run.jobs.values()].find(pendingProposal);
+    const output = job?.output;
+    const proposal = output?.result.proposal;
+    if (!job || !proposal || !output || job.staging || !this.current()) return false;
     const revision = run.revision;
-    if (!await this.ports.valid(job.output.scope) || !this.current() || job.consumed
+    if (!await this.ports.valid(output.scope) || !this.current() || job.staging || job.output !== output
       || run.revision !== revision || this.runs.get(runId) !== run) return false;
-    job.consumed = true;
-    try { await stage(proposal); } catch (error) { job.consumed = false; throw error; }
+    // Retain the slot until the host accepts the handoff. A failed claim can be retried.
+    job.staging = true;
+    try { await stage(proposal); } finally { job.staging = false; }
+    releaseProposal(job);
     this.changed();
     return true;
   }

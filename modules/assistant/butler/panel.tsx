@@ -17,6 +17,7 @@ type Props = {
   onTarget: (runId?: string) => void;
   onControl: (runId: string, action: Control) => void;
   onProposal: (runId: string) => void;
+  onClearInvalid: (runId: string) => Promise<number>;
   knowledgeApi?: Pick<KnowledgeDesktopApi, 'getCitation' | 'resolveCitation' | 'openCitation'>;
 };
 
@@ -37,12 +38,23 @@ function focusComposer(event: MouseEvent<HTMLButtonElement>) {
     ?.querySelector<HTMLTextAreaElement>('.chat-compose textarea')?.focus();
 }
 
-type RowProps = Pick<Props, 'targetId' | 'onTarget' | 'onControl' | 'onProposal' | 'knowledgeApi'> & { run: RunView };
+type RowProps = Pick<Props, 'targetId' | 'onTarget' | 'onControl' | 'onProposal' | 'onClearInvalid' | 'knowledgeApi'> & { run: RunView };
 
-function RunRow({ run, targetId, onTarget, onControl, onProposal, knowledgeApi }: RowProps) {
+function RunRow({ run, targetId, onTarget, onControl, onProposal, onClearInvalid, knowledgeApi }: RowProps) {
   const [expanded, setExpanded] = useState(false);
+  const [cleanup, setCleanup] = useState<{ revision: number; busy?: boolean; message: string }>();
   const detailsId = useId();
-  const { status, runId, goal } = run;
+  const { status, runId, goal, revision } = run;
+  const feedback = cleanup?.revision === revision ? cleanup : undefined;
+  async function clearInvalid() {
+    setCleanup({ revision, busy: true, message: '正在核对草案授权…' });
+    try {
+      const count = await onClearInvalid(runId);
+      setCleanup({ revision, message: count ? '已清理 ' + count + ' 份失效草案。' : '没有可清理的失效草案。' });
+    } catch {
+      setCleanup({ revision, message: '暂时无法核对授权，已保留草案，请稍后重试。' });
+    }
+  }
   const reply = status === 'succeeded' ? '追问' : '回复';
   const resume = status === 'failed' ? '重试' : '继续';
   return <li className="butler-run" data-target={targetId === runId}>
@@ -63,10 +75,13 @@ function RunRow({ run, targetId, onTarget, onControl, onProposal, knowledgeApi }
           <button type="button" aria-label={resume + '任务 ' + goal} onClick={() => onControl(runId, 'RESUME')}>{resume}</button>}
         {active(status) &&
           <button type="button" aria-label={'取消任务 ' + goal} onClick={() => onControl(runId, 'CANCEL')}>取消</button>}
-        {run.hasProposal &&
-          <button type="button" aria-label={'查看排程草案 ' + goal} onClick={() => onProposal(runId)}>查看排程草案</button>}
+        {run.hasProposal && <>
+          <button type="button" disabled={feedback?.busy} aria-label={'查看排程草案 ' + goal} onClick={() => onProposal(runId)}>查看排程草案</button>
+          <button type="button" disabled={feedback?.busy} aria-label={'清理失效草案 ' + goal} onClick={clearInvalid}>清理失效草案</button>
+        </>}
       </div>
     </div>
+    {feedback && <output className="butler-note">{feedback.message}</output>}
     {run.questions.map(question => <p className="butler-question" key={question.questionId}>{question.text}</p>)}
     {status === 'failed' && run.detail && <p className="butler-error">{run.detail}</p>}
     <div id={detailsId} hidden={!expanded} className="butler-detail">

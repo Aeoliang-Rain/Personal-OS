@@ -182,6 +182,12 @@ async function verify() {
     assert.deepEqual(await pending(), []);
     assert.deepEqual(await calendar(), baseline);
 
+    await button('清理失效草案 ' + scheduleRequest).click();
+    await panel.getByText('没有可清理的失效草案。').waitFor();
+    assert.equal(await handoff.count(), 1);
+    assert.deepEqual(await pending(), []);
+    assert.deepEqual(await calendar(), baseline);
+
     await handoff.click();
     await cards.getByRole('button', { name: '确认 1 项', exact: true }).waitFor();
     const staged = await pending();

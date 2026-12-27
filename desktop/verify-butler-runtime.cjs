@@ -202,6 +202,94 @@ void test('proposals require an explicit handoff, a live scope and one successfu
   assert.equal(views[0].hasProposal, false);
 });
 
+const draft = id => ({ ...done(id), proposal: { status: 'proposal', id } });
+
+void test('one explicit cleanup releases a slot after all 16 proposals lose authorization', async t => {
+  let revision = 'before';
+  const { runtime, send, calls, views, messages } = fixture(t, { valid: async scope => scope.revision === revision });
+  for (let i = 0; i < 16; i++) {
+    await send('plan' + i, start('plan' + i, { ...job('plan'), role: 'planning' }));
+    calls[i].reply(draft('draft' + i), { revision });
+    await flush();
+  }
+  revision = 'after';
+  for (const { runId } of views) {
+    assert.equal(await runtime.offerProposal(runId, async () => assert.fail('cannot stage revoked proposal')), false);
+    runtime.control(runId, 'CANCEL');
+  }
+  await send('next', start('next'));
+  assert.equal(calls.length, 16);
+  assert.equal(views.filter(run => run.hasProposal).length, 16);
+  assert.match(messages.at(-1).text, /清理失效草案/);
+  const { runId, detail } = views[0];
+  assert.equal(await runtime.clearInvalidProposals(runId), 1);
+  assert.equal(await runtime.clearInvalidProposals(runId), 0);
+  assert.equal(views[0].status, 'succeeded');
+  assert.equal(views[0].detail, detail);
+  assert.equal(views.filter(run => run.hasProposal).length, 15);
+  await send('next', start('next'));
+  assert.equal(calls.length, 17);
+  assert.equal(views.length, 16);
+  assert.equal(views[0].goal, 'next');
+  assert.ok(!views.some(run => run.runId === runId));
+});
+
+void test('cleanup preserves valid siblings, does nothing on a failed check and tolerates double clicks', async t => {
+  let offline = true;
+  const { runtime, send, calls, views } = fixture(t, {
+    async valid(scope) {
+      if (offline && scope.health) throw Error('offline');
+      return !scope.revision;
+    },
+  });
+  await send('both', start('both', job('old'), job('live')));
+  calls[0].reply(draft('old'), { revision: 'revoked' });
+  calls[1].reply(draft('live'), { health: true });
+  await flush();
+  const { runId } = views[0];
+  const clear = () => runtime.clearInvalidProposals(runId);
+  await assert.rejects(clear(), /offline/);
+  assert.ok(views[0].hasProposal);
+  offline = false;
+  assert.deepEqual((await Promise.all([clear(), clear()])).sort((a, b) => a - b), [0, 1]);
+  assert.ok(views[0].hasProposal);
+  assert.equal(await clear(), 0);
+  const staged = [];
+  assert.equal(await runtime.offerProposal(runId, async p => { staged.push(p.id); }), true);
+  assert.deepEqual(staged, ['live']);
+  assert.equal(views[0].hasProposal, false);
+});
+
+void test('late cleanup cannot remove a replacement proposal or a handoff awaiting the host', async t => {
+  let finishCheck, finishStage, authorized = true;
+  const { runtime, send, calls, views } = fixture(t, {
+    valid: scope => scope.revision ? new Promise(resolve => { finishCheck = resolve; }) : Promise.resolve(authorized),
+  });
+  await send('one', start('one'));
+  const { runId } = views[0];
+  calls[0].reply(draft('first'), { revision: 'old' });
+  await flush();
+  const late = runtime.clearInvalidProposals(runId);
+  await send('change', { type: 'MODIFY', content: 'change', runId });
+  calls[1].reply(draft('new'));
+  await flush();
+  finishCheck(false);
+  assert.equal(await late, 0);
+  const handoff = runtime.offerProposal(runId, () => new Promise((resolve, reject) => {
+    finishStage = () => reject(Error('host refused'));
+  }));
+  await flush();
+  authorized = false;
+  assert.equal(await runtime.clearInvalidProposals(runId), 0);
+  runtime.control(runId, 'QUERY');
+  assert.ok(views[0].hasProposal, 'an in-flight handoff must continue to reserve its slot');
+  authorized = true;
+  assert.equal(await runtime.offerProposal(runId, async () => assert.fail('already staging')), false);
+  finishStage();
+  await assert.rejects(handoff, /host refused/);
+  assert.equal(await runtime.offerProposal(runId, async p => assert.equal(p.id, 'new')), true);
+});
+
 void test('knowledge answers in one message keep separate evidence numbers and citation locators', async t => {
   const { send, calls, views } = fixture(t);
   await send('docs', start('docs', job('a'), job('b')));

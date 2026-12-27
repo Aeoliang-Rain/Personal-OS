@@ -12,7 +12,7 @@ import { ButlerPanel, useButler, ChatLog, KnowledgeControls, KnowledgeQuestion, 
 import { createAgentModel } from '@/shared/ai-provider/agent-model';
 import { AiEmptyState } from '@/components/ai/AiEmptyState';
 import { ChatMessageTime } from '@/components/ai/ChatMessageTime';
-import { timestampChatMessage, type ChatMessage } from '@/lib/chat-message';
+import { scopeButlerMessage, timestampChatMessage, type ChatMessage } from '@/lib/chat-message';
 import { DevRestartControl } from '@/components/dev/DevRestartControl';
 import { useDeveloperRestart } from '@/desktop/dev-restart/use-developer-restart';
 import type { DevRestartApi } from '@/desktop/dev-restart/types';
@@ -576,7 +576,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
             return last;
           }));
           if (Array.isArray(state.meals)) setMeals(state.meals);
-          if (Array.isArray(state.chatHistory)) setChatMessages(state.chatHistory);
+          if (Array.isArray(state.chatHistory)) setChatMessages(state.chatHistory.map(scopeButlerMessage));
           if (Array.isArray(state.reviews)) setReviews(state.reviews);
           if (Array.isArray(state.tasks)) setStudyTasks(state.tasks);
           if (Array.isArray(state.workouts)) setWorkouts(state.workouts);
@@ -612,7 +612,10 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
           const savedMeals = localStorage.getItem('qishi-meals');
           const savedNutritionGoals = localStorage.getItem('qishi-nutrition-goals');
           const history = localStorage.getItem('qishi-chat-history');
-          if (history) setChatMessages(JSON.parse(history));
+          if (history) {
+            const saved: ChatMessage[] = JSON.parse(history);
+            if (Array.isArray(saved)) setChatMessages(saved.map(scopeButlerMessage));
+          }
           const savedReviews = localStorage.getItem('qishi-reviews');
           const savedTasks = localStorage.getItem('qishi-study-tasks');
           const savedWorkouts = localStorage.getItem('qishi-workouts');
@@ -1832,7 +1835,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
         await stageActions(input.actions, input.expectedRevision, input.taskId, basis, input.newTask);
         setAiSchedulingTaskId(input.taskId);
       });
-      if (!offered) showNotice('草案或数据已变化，请重新安排。');
+      if (!offered) showNotice('草案或授权已变化，请先在任务卡上清理失效草案，再重新安排。');
     } catch {
       showNotice('暂存失败，请核对日程后重新安排。');
     } finally {

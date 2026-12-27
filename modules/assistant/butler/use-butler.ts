@@ -70,6 +70,7 @@ export function useButler(options: Options) {
       onToggle: () => enabled ? leave() : setEnabled(true),
       onTarget: setTarget,
       onControl: (id: string, type: Control) => runtime.current?.control(id, type),
+      onClearInvalid: async (id: string) => await runtime.current?.clearInvalidProposals(id) ?? 0,
     },
   };
 }
