@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
+const vm = require('node:vm');
+const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+const ts = require('typescript');
 void (async () => {
   const workspace = path.resolve(__dirname, '../work/knowledge-k3-2/unit');
   fs.mkdirSync(workspace, { recursive: true });
@@ -372,6 +376,167 @@ void (async () => {
       );
       await assert.rejects(ctx.manager.setProfileOverrides([]));
     }));
+  function loadTsx(filename) {
+    const loadedModule = { exports: {} };
+    const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    }).outputText;
+    vm.runInThisContext(
+      `(function(exports, require, module) {\n${source}\n})`,
+      { filename },
+    )(loadedModule.exports, require, loadedModule);
+    return loadedModule.exports;
+  }
+  const { fileIconKind, KnowledgeFileIcon, KnowledgeCategoryIcon } = loadTsx(
+    path.join(__dirname, '../modules/knowledge/components/knowledge-icons.tsx'),
+  );
+  void test('fileIconKind rejects prototype-chain and internal icon keys while preserving normal extensions', () => {
+    for (const ext of [
+      'constructor',
+      '.constructor',
+      'CONSTRUCTOR',
+      '__proto__',
+      '.__proto__',
+      'toString',
+      '.toString',
+      'valueOf',
+      'hasOwnProperty',
+      'folder',
+      '.folder',
+      'archive',
+      '.archive',
+      'image',
+      '.image',
+      'other',
+      '.other',
+      '',
+      '.bin',
+    ]) {
+      assert.equal(
+        fileIconKind(ext, false),
+        'other',
+        `expected file extension ${JSON.stringify(ext)} to map to "other"`,
+      );
+    }
+    assert.equal(fileIconKind('', true), 'folder');
+    assert.equal(fileIconKind('.constructor', true), 'folder');
+    assert.equal(fileIconKind('.pdf', true), 'folder');
+    assert.equal(fileIconKind('.pdf', false), 'pdf');
+    assert.equal(fileIconKind('PDF', false), 'pdf');
+    assert.equal(fileIconKind('.ppt', false), 'ppt');
+    assert.equal(fileIconKind('.pptx', false), 'pptx');
+    assert.equal(fileIconKind('.doc', false), 'doc');
+    assert.equal(fileIconKind('.docx', false), 'docx');
+    assert.equal(fileIconKind('.txt', false), 'txt');
+    assert.equal(fileIconKind('.md', false), 'md');
+    assert.equal(fileIconKind('.zip', false), 'archive');
+    assert.equal(fileIconKind('.tar', false), 'archive');
+    assert.equal(fileIconKind('.png', false), 'image');
+    assert.equal(fileIconKind('.JPEG', false), 'image');
+  });
+  void test('KnowledgeFileIcon safely renders fallback for prototype and internal keys and renders normal icons', () => {
+    for (const extension of [
+      'constructor',
+      '.constructor',
+      '__proto__',
+      '.__proto__',
+      'toString',
+      '.toString',
+      'folder',
+      '.folder',
+      'archive',
+      '.archive',
+      'image',
+      '.image',
+      'other',
+      '.other',
+    ]) {
+      const html = renderToStaticMarkup(
+        React.createElement(KnowledgeFileIcon, { extension, directory: false }),
+      );
+      assert(
+        html.includes('data-file-kind="other"'),
+        `expected fallback data-file-kind for ${extension}, got: ${html}`,
+      );
+      assert(
+        html.includes('title="文件"'),
+        `expected fallback title for ${extension}, got: ${html}`,
+      );
+      assert(
+        html.includes('knowledge-format-icon other'),
+        `expected fallback tone class for ${extension}, got: ${html}`,
+      );
+      assert(html.includes('<svg'), `expected svg icon for ${extension}`);
+    }
+    const dirHtml = renderToStaticMarkup(
+      React.createElement(KnowledgeFileIcon, {
+        extension: '.pdf',
+        directory: true,
+      }),
+    );
+    assert(dirHtml.includes('data-file-kind="folder"'));
+    assert(dirHtml.includes('title="文件夹"'));
+    assert(dirHtml.includes('<svg'));
+
+    const normalCases = [
+      { extension: '.pdf', kind: 'pdf', tone: 'pdf', label: 'PDF' },
+      { extension: '.docx', kind: 'docx', tone: 'word', label: 'DOCX' },
+      {
+        extension: '.zip',
+        kind: 'archive',
+        tone: 'archive',
+        label: '压缩文件',
+      },
+      { extension: '.png', kind: 'image', tone: 'image', label: '图片' },
+    ];
+    for (const item of normalCases) {
+      const html = renderToStaticMarkup(
+        React.createElement(KnowledgeFileIcon, {
+          extension: item.extension,
+          directory: false,
+        }),
+      );
+      assert(html.includes(`data-file-kind="${item.kind}"`));
+      assert(html.includes(`title="${item.label}"`));
+      assert(html.includes(`knowledge-format-icon ${item.tone}`));
+      assert(html.includes('<svg'));
+    }
+  });
+  void test('KnowledgeCategoryIcon falls back to unknown icon for unknown or prototype-chain categories', () => {
+    const unknownHtml = renderToStaticMarkup(
+      React.createElement(KnowledgeCategoryIcon, { category: 'unknown' }),
+    );
+    assert(unknownHtml.includes('<svg'));
+    assert(unknownHtml.includes('knowledge-category-icon'));
+
+    const noteHtml = renderToStaticMarkup(
+      React.createElement(KnowledgeCategoryIcon, { category: 'note' }),
+    );
+    assert(noteHtml.includes('<svg'));
+    assert.notEqual(noteHtml, unknownHtml);
+
+    for (const category of [
+      'constructor',
+      '__proto__',
+      'toString',
+      'hasOwnProperty',
+      'unexpected_category',
+      '',
+    ]) {
+      const html = renderToStaticMarkup(
+        React.createElement(KnowledgeCategoryIcon, { category }),
+      );
+      assert.equal(
+        html,
+        unknownHtml,
+        `expected unknown fallback icon for category ${JSON.stringify(category)}`,
+      );
+    }
+  });
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
