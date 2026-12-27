@@ -255,8 +255,11 @@ export function parseQuickEvent(input: string, todayIso: string): QuickParseResu
   }
 
   const durationPart = takeDuration(rest);
-  rest = durationPart.rest;
-  const duration = durationPart.minutes !== undefined && durationPart.minutes >= 5 && durationPart.minutes <= 480 ? durationPart.minutes : undefined;
+  const duration = durationPart.minutes;
+  const invalidToken = rest.match(/[-−]\s*\d+(?:\.\d+)?\s*(?:分钟|小时|钟头)|\d+\.\d+\s*分钟|(?<![\d.])(?:零|0+)\s*(?:分钟|小时|钟头)/)?.[0];
+  if (invalidToken || (duration !== undefined && (duration < 5 || duration > 480))) {
+    return { error: '请将日程时长设为 5 至 480 分钟', matched: { ...result.matched, duration: invalidToken ?? durationPart.token } };
+  }
   if (duration !== undefined) result.matched.duration = durationPart.token;
 
   if (result.startTime && !result.endTime) {
@@ -264,7 +267,7 @@ export function parseQuickEvent(input: string, todayIso: string): QuickParseResu
     result.endTime = end >= 1440 ? '23:59' : `${pad(Math.floor(end / 60))}:${pad(end % 60)}`;
   }
 
-  const title = cleanTitle(rest);
+  const title = cleanTitle(durationPart.rest);
   if (title) result.title = title.slice(0, 60);
   if (!result.date && !result.startTime && !result.title) return null;
   return result;
