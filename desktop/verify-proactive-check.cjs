@@ -19,6 +19,20 @@ test('repeat, ignore and delete never bypass durable dedupe or change a successf
   const risk=first.suggestions[0];f.service.updateSuggestionStatus(risk.id,{status:'dismissed'},confirmed(f.service));f.service.deleteSuggestion(risk.id,confirmed(f.service));result=await f.checker.check(confirmed(f.service));assert.equal(result.check.createdCount,0);});
 test('Task Risk only reads Task associations; Calendar documents are not inspected',async t=>{const f=await fixture(t);f.enable({task_risk:true,daily_planning:false});f.personal.savePatch({tasks:[task()]});f.personal.db.prepare("UPDATE documents SET value='corrupt calendar' WHERE key='courses'").run();const result=await f.checker.check(confirmed(f.service));assert.equal(result.check.status,'completed');assert.equal(result.check.createdCount,1);assert.equal(f.scope().dailyPlanning,false);assert.equal(result.snapshot.suggestions[0].type,'task_risk');});
 test('Daily only does not inspect Task association IDs and supports a Calendar-only invitation',async t=>{const f=await fixture(t);f.enable({task_risk:false,daily_planning:true});f.personal.savePatch({events:[{id:'e1',title:'PRIVATE_CALENDAR',note:'PRIVATE_NOTE',date:'2030-01-01',startTime:'10:00',endTime:'11:00'}]});const result=await f.checker.check(confirmed(f.service));assert.equal(result.check.createdCount,1);assert.equal(result.snapshot.suggestions[0].type,'daily_planning');assert.equal(f.scope().taskRisk,false);assert.doesNotMatch(JSON.stringify(result.snapshot),/PRIVATE/);});
+test('empty, duplicate and cooldown explanations preserve the legacy summary', async t => {
+  const f = await fixture(t);
+  f.enable({ task_risk: false, daily_planning: true });
+  assert.match((await f.checker.check(confirmed(f.service))).check.explanation, /没有符合条件/);
+  f.personal.savePatch({ tasks: [task()] });
+  await f.checker.check(confirmed(f.service));
+  const repeated = await f.checker.check(confirmed(f.service));
+  assert.equal(repeated.check.message, '暂无新的建议');
+  assert.match(repeated.check.explanation, /同周期.*待处理/);
+  f.setClock('2030-01-01T16:30:00.000Z');
+  const cooled = await f.checker.check(confirmed(f.service));
+  assert.match(cooled.check.explanation, /冷却.*北京时间/);
+});
+
 test('blank date creates nothing and consumes no date ledger or storage revision',async t=>{const f=await fixture(t);f.enable();const before=f.service.getSnapshot(),result=await f.checker.check(confirmed(f.service));assert.equal(result.check.message,'暂无新的建议');assert.deepEqual(result.snapshot,before);});
 test('completed/cancelled/no-deadline/linked tasks do not produce new risk',async t=>{const f=await fixture(t);f.enable({task_risk:true,daily_planning:false});f.personal.savePatch({tasks:[task('completed',{status:'done'}),task('cancelled',{status:'cancelled'}),task('none',{dueAt:null}),task('linked')],events:[{id:'linked-block',taskId:'linked',title:'已安排',date:'2030-01-01',startTime:'09:00',endTime:'10:00'}]});const result=await f.checker.check(confirmed(f.service));assert.equal(result.check.createdCount,0);});
 test('explicitly rechecked completed tasks invalidate old risk without inventing new suggestions',async t=>{const f=await fixture(t);f.enable({task_risk:true,daily_planning:false});f.personal.savePatch({tasks:[task()]});await f.checker.check(confirmed(f.service));f.personal.savePatch({tasks:[task('t1',{status:'done'})]});const result=await f.checker.check(confirmed(f.service));assert.equal(result.check.invalidatedCount,1);assert.equal(result.snapshot.suggestions[0].status,'expired');});

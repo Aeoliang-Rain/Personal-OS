@@ -32,7 +32,7 @@ export function SuggestionCenter({ api, settingsOnly = false, canStart = true, b
         setHistory(false);
         if (mounted.current && result.check.status !== 'error') onSuggestionFound?.();
       }
-      if (result.check?.status === 'error') setError(result.check.message); else setNotice(result.check?.message ?? success);
+      if (result.check?.status === 'error') setError(result.check.message); else setNotice(result.check?.explanation ? result.check.message + '。' + result.check.explanation : result.check?.message ?? success);
       if (result.draft && onPrepare) onPrepare(result.draft); }
     catch (cause) { setError(cause instanceof Error ? cause.message : '操作失败，请重新载入。'); }
     finally { lock.current = false; setBusy(false); }
