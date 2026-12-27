@@ -7,6 +7,12 @@ import { TaskKnowledgeSource } from './TaskKnowledgeSource';
 import type { AssignmentTaskApi } from '@/modules/knowledge';
 import { TASK_FILTERS, taskMatchesFilter } from './task-board-filter';
 import type { TaskBoardFilter } from './task-board-filter';
+import {
+  formatDueDateDisplay,
+  formatDueDateInput,
+  resolveSubmittedDueAt,
+  resolveTaskFormPlacement,
+} from './task-board-state';
 export type { TaskBoardFilter } from './task-board-filter';
 
 type LinkedEvent = {
@@ -80,10 +86,25 @@ export function TaskBoard({
     [feedback, setFeedback] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null),
     editTrigger = useRef<HTMLButtonElement | null>(null),
-    editAnchor = useRef<{ card: HTMLElement; offset: number } | null>(null);
+    editAnchor = useRef<{ card: HTMLElement; offset: number } | null>(null),
+    runLock = useRef(false);
+  const visible = tasks.filter((task) => taskMatchesFilter(task, filter));
+  const formPlacement = resolveTaskFormPlacement(
+    formOpen,
+    editing,
+    visible,
+    tasks,
+  );
+  useEffect(() => {
+    if (formPlacement.hiddenEditing) {
+      scrollRef.current?.scrollTo?.({ top: 0 });
+    }
+  }, [formPlacement.hiddenEditing]);
   useLayoutEffect(() => {
     if (formOpen) return;
-    editTrigger.current?.focus({ preventScroll: true });
+    if (editTrigger.current && editTrigger.current.isConnected !== false) {
+      editTrigger.current.focus({ preventScroll: true });
+    }
     const anchor = editAnchor.current,
       scroller = scrollRef.current;
     if (anchor && scroller?.contains(anchor.card)) {
@@ -99,6 +120,7 @@ export function TaskBoard({
   }, [formOpen]);
   const change = () => onDirty(true);
   function edit(trigger: HTMLButtonElement, task?: StudyTask) {
+    if (runLock.current || formOpen) return;
     editTrigger.current = trigger;
     const card = trigger.closest<HTMLElement>('.quest-card'),
       scroller = scrollRef.current;
@@ -118,17 +140,11 @@ export function TaskBoard({
     setCourseKey(task?.courseKey ?? '');
     setProject(task?.project ?? '');
     setHomework(task?.source === '课程作业');
-    setDue(
-      task?.dueAt
-        ? new Date(Date.parse(task.dueAt) + 8 * 3600000)
-            .toISOString()
-            .slice(0, 10)
-        : '',
-    );
+    setDue(formatDueDateInput(task?.dueAt));
     setPriority(task?.priority ?? 'normal');
     setError('');
     setFeedback('');
-    if (!task) scrollRef.current?.scrollTo({ top: 0 });
+    if (!task) scrollRef.current?.scrollTo?.({ top: 0 });
   }
   function closeForm() {
     setFormOpen(false);
@@ -137,7 +153,8 @@ export function TaskBoard({
     onDirty(false);
   }
   async function run(operation: () => Promise<void>, message: string) {
-    if (busy) return;
+    if (runLock.current) return;
+    runLock.current = true;
     setBusy(true);
     setError('');
     setFeedback('');
@@ -147,10 +164,10 @@ export function TaskBoard({
     } catch (error) {
       setError(error instanceof Error ? error.message : '任务保存失败，请重试');
     } finally {
+      runLock.current = false;
       setBusy(false);
     }
   }
-  const visible = tasks.filter((task) => taskMatchesFilter(task, filter));
   const form = (
     <form
       className="quest-form"
@@ -165,8 +182,14 @@ export function TaskBoard({
               note,
               courseKey,
               project,
-              source: homework ? '课程作业' : course?.name || project || (editing?.source !== '课程作业' ? editing?.source : '') || '个人任务',
-              dueAt: due ? editing?.dueAt && new Date(Date.parse(editing.dueAt) + 8 * 3600000).toISOString().slice(0, 10) === due ? editing.dueAt : `${due}T23:59:59+08:00` : null,
+              source:
+                homework
+                  ? '课程作业'
+                  : course?.name ||
+                    project ||
+                    (editing?.source !== '课程作业' ? editing?.source : '') ||
+                    '个人任务',
+              dueAt: resolveSubmittedDueAt(due, editing?.dueAt),
               priority,
               estimatedMinutes: editing?.estimatedMinutes ?? null,
             });
@@ -183,6 +206,13 @@ export function TaskBoard({
         );
       }}
     >
+      {formPlacement.hiddenEditing && (
+        <output className="quest-meta">
+          {formPlacement.deletedEditing
+            ? '当前编辑的任务已不在任务列表中，未保存草稿已保留；可继续保存或点击“取消编辑”返回列表。'
+            : '当前编辑的任务已不在当前筛选列表中，未保存草稿已保留；可继续保存或点击“取消编辑”返回列表。'}
+        </output>
+      )}
       <label>
         任务标题
         <input
@@ -279,7 +309,9 @@ export function TaskBoard({
           type="button"
           variant="outline"
           disabled={busy}
-          onClick={closeForm}
+          onClick={() => {
+            if (!runLock.current) closeForm();
+          }}
         >
           取消编辑
         </Button>
@@ -313,7 +345,9 @@ export function TaskBoard({
             <button
               key={value}
               aria-pressed={filter === value}
-              onClick={() => onFilterChange(value)}
+              onClick={() => {
+                if (!runLock.current && !formOpen) onFilterChange(value);
+              }}
             >
               {label}
             </button>
@@ -330,7 +364,7 @@ export function TaskBoard({
       </div>
       <div className="quest-scroll" ref={scrollRef} aria-label="任务列表">
         <div className="quest-list">
-          {formOpen && !editing && form}
+          {formPlacement.location === 'top' && form}
           {visible.map((task) => {
             const linked = events.filter(
               (event) =>
@@ -383,13 +417,7 @@ export function TaskBoard({
                 </p>
                 {task.note && <p className="quest-description">{task.note}</p>}
                 <p className="quest-meta">
-                  截止：
-                  {task.dueAt
-                    ? new Date(task.dueAt).toLocaleString('zh-CN', {
-                        timeZone: 'Asia/Shanghai',
-                      })
-                    : '未设置'}{' '}
-                  ·{' '}
+                  截止：{formatDueDateDisplay(task.dueAt)} ·{' '}
                   {linked.length
                     ? `已有 ${linked.length} 项日程`
                     : '尚未安排时间'}
@@ -451,7 +479,9 @@ export function TaskBoard({
                       size="sm"
                       variant="outline"
                       disabled={busy || formOpen}
-                      onClick={() => onSchedule(task)}
+                      onClick={() => {
+                        if (!runLock.current && !formOpen) onSchedule(task);
+                      }}
                     >
                       安排时间 / AI 排期
                     </Button>
@@ -480,7 +510,9 @@ export function TaskBoard({
                     删除任务
                   </Button>
                 </div>
-                {formOpen && editing?.id === task.id && form}
+                {formPlacement.location === 'inline' &&
+                  editing?.id === task.id &&
+                  form}
               </article>
             );
           })}

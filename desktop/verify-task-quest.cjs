@@ -47,3 +47,738 @@ void test('deleting task preserves its calendar event while clearing the FK and 
 void test('backup import preserves quest states and metadata and rejects invalid new fields',()=>{const {validateBackupEntities}=load(path.resolve(__dirname,'../lib/backup-validation.ts'));const task={id:'t',title:'目标',status:'in_progress',project:'实验',dueAt:'2030-01-04T15:59:59Z',priority:'high'};const backup={schema:'qishi.schedule',version:1,events:[],courses:[],milestones:[],picker:[],tasks:[task]};validateBackupEntities(backup);assert.equal(backup.tasks[0].project,'实验');assert.equal(backup.tasks[0].status,'in_progress');for(const patch of [{priority:'root'},{dueAt:'2030-02-31T00:00:00Z'},{project:42}])assert.throws(()=>validateBackupEntities({...backup,tasks:[{...task,...patch}]}),/原数据未修改/);});
 
 void test('matching any full task title reuses saved context even beyond the default 30-task display limit',()=>fixture(async ctx=>{const target=ctx.task({title:'半导体复习'});ctx.store.savePatch({tasks:[...Array.from({length:35},(_,index)=>({...target,id:`other-${index}`,title:`其他目标${index}`})),target]});let reads=0;const result=await runPlanningAgent('帮我安排明天半导体复习60分钟，09:00-12:00',{now:()=>clock,readContext:query=>{reads++;return ctx.read(query);}});assert.equal(result.status,'proposal');assert.equal(result.input.taskId,target.id);assert.equal(reads,2);assert.equal(ctx.store.readState().tasks.length,36);}));
+
+function mountTaskBoard(initialProps) {
+  const slots = [];
+  const effectSlots = [];
+  let hookCursor = 0;
+  let effectCursor = 0;
+  let pendingEffects = [];
+  const Fragment = Symbol.for('react.fragment');
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const depsChanged = (prev, next) =>
+    !prev ||
+    !next ||
+    prev.length !== next.length ||
+    prev.some((value, index) => !Object.is(value, next[index]));
+  const reactStub = {
+    useState(initial) {
+      const index = hookCursor++;
+      if (!(index in slots)) {
+        slots[index] = {
+          value: typeof initial === 'function' ? initial() : initial,
+        };
+      }
+      const slot = slots[index];
+      const setter = (next) => {
+        slot.value = typeof next === 'function' ? next(slot.value) : next;
+      };
+      return [slot.value, setter];
+    },
+    useRef(initial) {
+      const index = hookCursor++;
+      if (!(index in slots)) slots[index] = { current: initial };
+      return slots[index];
+    },
+    useEffect(fn, deps) {
+      const index = effectCursor++;
+      pendingEffects.push({ index, fn, deps });
+    },
+    useLayoutEffect(fn, deps) {
+      const index = effectCursor++;
+      pendingEffects.push({ index, fn, deps });
+    },
+  };
+  const localCache = new Map();
+  function loadBoardModule(filename) {
+    if (localCache.has(filename)) return localCache.get(filename).exports;
+    const loaded = { exports: {} };
+    localCache.set(filename, loaded);
+    const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    }).outputText;
+    vm.runInThisContext(`(function(exports,require,module){${source}\n})`, {
+      filename,
+    })(
+      loaded.exports,
+      (name) => {
+        if (name === 'react') return reactStub;
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment };
+        if (name === '@/components/ui/button') {
+          return { Button: (props) => ({ type: 'button', props }) };
+        }
+        if (name === './TaskKnowledgeSource') {
+          return { TaskKnowledgeSource: () => null };
+        }
+        if (!name.startsWith('.')) return require(name);
+        const resolved = path.resolve(path.dirname(filename), name);
+        if (path.extname(resolved)) return require(resolved);
+        if (fs.existsSync(`${resolved}.tsx`)) {
+          return loadBoardModule(`${resolved}.tsx`);
+        }
+        return loadBoardModule(`${resolved}.ts`);
+      },
+      loaded,
+    );
+    return loaded.exports;
+  }
+  const { TaskBoard } = loadBoardModule(
+    path.resolve(__dirname, '../modules/tasks/components/TaskBoard.tsx'),
+  );
+  let currentProps = {
+    tasks: [],
+    events: [],
+    courses: [],
+    filter: 'unfinished',
+    onSave: async () => {},
+    onComplete: async () => {},
+    onSchedule: () => {},
+    onViewEvent: () => {},
+    onLibrary: () => {},
+    onDelete: async () => {},
+    onDirty: () => {},
+    onFilterChange: () => {},
+    ...initialProps,
+  };
+  function expand(node) {
+    if (node == null || typeof node === 'boolean') return null;
+    if (Array.isArray(node)) return node.flatMap((item) => {
+      const result = expand(item);
+      return result == null ? [] : Array.isArray(result) ? result : [result];
+    });
+    if (typeof node !== 'object') return node;
+    if (typeof node.type === 'function') return expand(node.type(node.props));
+    const children = expand(node.props?.children);
+    return { ...node, props: { ...node.props, children } };
+  }
+  function render(patch) {
+    if (patch) currentProps = { ...currentProps, ...patch };
+    hookCursor = 0;
+    effectCursor = 0;
+    pendingEffects = [];
+    const tree = expand(TaskBoard(currentProps));
+    for (const effect of pendingEffects) {
+      const previous = effectSlots[effect.index];
+      if (!previous || depsChanged(previous.deps, effect.deps)) {
+        previous?.cleanup?.();
+        const cleanup = effect.fn();
+        effectSlots[effect.index] = {
+          deps: effect.deps,
+          cleanup: typeof cleanup === 'function' ? cleanup : null,
+        };
+      }
+    }
+    return tree;
+  }
+  function unmount() {
+    for (const slot of effectSlots) slot?.cleanup?.();
+  }
+  return { render, unmount };
+}
+
+function collectNodes(node, predicate, out = []) {
+  if (node == null || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const item of node) collectNodes(item, predicate, out);
+    return out;
+  }
+  if (predicate(node)) out.push(node);
+  collectNodes(node.props?.children, predicate, out);
+  return out;
+}
+
+function nodeText(node) {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  return nodeText(node.props?.children);
+}
+
+const mockTrigger = () => ({
+  closest: () => null,
+  focus: () => {},
+  isConnected: true,
+});
+
+const flushAsync = () =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+void test('TaskBoard ref lock prevents rapid double-create duplicates and double-complete error overwrites', async () => {
+  const saved = [];
+  let resolveSave;
+  const dirtyEvents = [];
+  const createBoard = mountTaskBoard({
+    tasks: [],
+    filter: 'unfinished',
+    onDirty: (dirty) => dirtyEvents.push(dirty),
+    onSave: (task) => {
+      saved.push(task);
+      return new Promise((resolve) => {
+        resolveSave = resolve;
+      });
+    },
+  });
+  try {
+    let tree = createBoard.render();
+    const addButton = collectNodes(
+      tree,
+      (node) => node.type === 'button' && nodeText(node).trim() === '添加任务',
+    )[0];
+    assert(addButton);
+    addButton.props.onClick({ currentTarget: mockTrigger() });
+    tree = createBoard.render();
+    const titleInput = collectNodes(
+      tree,
+      (node) => node.type === 'input' && node.props['aria-label'] === '任务标题',
+    )[0];
+    titleInput.props.onChange({ target: { value: '防重复提交任务' } });
+    tree = createBoard.render();
+    const form = collectNodes(tree, (node) => node.type === 'form')[0];
+    assert(form);
+    // Rapid double-submit before React re-renders with busy=true.
+    form.props.onSubmit({ preventDefault() {} });
+    form.props.onSubmit({ preventDefault() {} });
+    assert.equal(
+      saved.length,
+      1,
+      'rapid double-submit must invoke onSave only once',
+    );
+    resolveSave();
+    await flushAsync();
+    tree = createBoard.render();
+    assert.equal(collectNodes(tree, (node) => node.type === 'form').length, 0);
+    assert.equal(dirtyEvents.at(-1), false);
+    const feedback = collectNodes(
+      tree,
+      (node) => node.props?.className === 'quest-feedback',
+    )[0];
+    assert.match(nodeText(feedback), /任务已记录/);
+  } finally {
+    createBoard.unmount();
+  }
+
+  // Rapid double-click on 完成任务 and .task-check must not hit host lock error.
+  const activeTask = {
+    id: 'task-lock',
+    title: '进行中的合成任务',
+    note: '',
+    source: '个人任务',
+    status: 'in_progress',
+    priority: 'normal',
+    createdAt: clock,
+  };
+  let inFlight = false;
+  let releaseComplete;
+  const completeCalls = [];
+  const completeBoard = mountTaskBoard({
+    tasks: [activeTask],
+    filter: 'unfinished',
+    onComplete: (id) => {
+      completeCalls.push(id);
+      if (inFlight) {
+        return Promise.reject(
+          new Error('当前修改正在保存或尚未可靠保存，请稍后重试'),
+        );
+      }
+      inFlight = true;
+      return new Promise((resolve) => {
+        releaseComplete = () => {
+          inFlight = false;
+          resolve();
+        };
+      });
+    },
+  });
+  try {
+    let tree = completeBoard.render();
+    const completeBtn = collectNodes(
+      tree,
+      (node) => node.type === 'button' && nodeText(node).trim() === '完成任务',
+    )[0];
+    assert(completeBtn);
+    completeBtn.props.onClick();
+    completeBtn.props.onClick();
+    assert.equal(
+      completeCalls.length,
+      1,
+      'rapid double-click on 完成任务 must invoke onComplete only once',
+    );
+    releaseComplete();
+    await flushAsync();
+    tree = completeBoard.render();
+    const errors = collectNodes(
+      tree,
+      (node) => node.props?.className === 'quest-error',
+    );
+    assert.equal(
+      errors.length,
+      0,
+      'second click must not overwrite success feedback with an error alert',
+    );
+    const feedback = collectNodes(
+      tree,
+      (node) => node.props?.className === 'quest-feedback',
+    )[0];
+    assert.match(nodeText(feedback), /任务完成/);
+
+    // Same guard on .task-check button.
+    const checkBtn = collectNodes(
+      tree,
+      (node) =>
+        node.type === 'button' && node.props?.className === 'task-check',
+    )[0];
+    assert(checkBtn);
+    checkBtn.props.onClick();
+    checkBtn.props.onClick();
+    assert.equal(completeCalls.length, 2);
+    releaseComplete();
+    await flushAsync();
+    tree = completeBoard.render();
+    assert.equal(
+      collectNodes(tree, (node) => node.props?.className === 'quest-error')
+        .length,
+      0,
+    );
+
+    // Lock must release cleanly after a failed operation so retry works.
+    let failOnce = true;
+    tree = completeBoard.render({
+      onComplete: async (id) => {
+        completeCalls.push(id);
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('模拟写入失败');
+        }
+      },
+    });
+    const retryBtn = collectNodes(
+      tree,
+      (node) => node.type === 'button' && nodeText(node).trim() === '完成任务',
+    )[0];
+    retryBtn.props.onClick();
+    await flushAsync();
+    tree = completeBoard.render();
+    assert.match(
+      nodeText(
+        collectNodes(
+          tree,
+          (node) => node.props?.className === 'quest-error',
+        )[0],
+      ),
+      /模拟写入失败/,
+    );
+    const retryBtnAfter = collectNodes(
+      tree,
+      (node) => node.type === 'button' && nodeText(node).trim() === '完成任务',
+    )[0];
+    retryBtnAfter.props.onClick();
+    await flushAsync();
+    tree = completeBoard.render();
+    assert.equal(completeCalls.length, 4);
+    assert.equal(
+      collectNodes(tree, (node) => node.props?.className === 'quest-error')
+        .length,
+      0,
+    );
+  } finally {
+    completeBoard.unmount();
+  }
+});
+
+void test('TaskBoard keeps edit form and cancel reachable when the edited task leaves the visible list', () => {
+  const taskA = {
+    id: 'task-a',
+    title: '正在编辑的任务',
+    note: '原有备注',
+    source: '个人任务',
+    status: 'in_progress',
+    priority: 'normal',
+    createdAt: clock,
+  };
+  const taskB = {
+    id: 'task-b',
+    title: '另一项待办',
+    note: '',
+    source: '个人任务',
+    status: 'inbox',
+    priority: 'normal',
+    createdAt: clock,
+  };
+  const dirtyEvents = [];
+  const board = mountTaskBoard({
+    tasks: [taskA, taskB],
+    filter: 'unfinished',
+    onDirty: (dirty) => dirtyEvents.push(dirty),
+  });
+  try {
+    // 1. Open inline editor on taskA and modify draft.
+    let tree = board.render();
+    const cardA = collectNodes(
+      tree,
+      (node) =>
+        node.type === 'article' && node.props['data-task-id'] === 'task-a',
+    )[0];
+    const editBtn = collectNodes(
+      cardA,
+      (node) => node.type === 'button' && nodeText(node).trim() === '编辑任务',
+    )[0];
+    editBtn.props.onClick({ currentTarget: mockTrigger() });
+    tree = board.render();
+    assert.equal(collectNodes(tree, (node) => node.type === 'form').length, 1);
+    const cardAEditing = collectNodes(
+      tree,
+      (node) =>
+        node.type === 'article' && node.props['data-task-id'] === 'task-a',
+    )[0];
+    assert.equal(
+      collectNodes(cardAEditing, (node) => node.type === 'form').length,
+      1,
+      'visible edited task renders its form inline inside its card',
+    );
+    const titleInput = collectNodes(
+      tree,
+      (node) => node.type === 'input' && node.props['aria-label'] === '任务标题',
+    )[0];
+    titleInput.props.onChange({ target: { value: '未保存草稿标题' } });
+    tree = board.render();
+    assert.equal(dirtyEvents.at(-1), true);
+
+    // 2. External completion moves taskA out of the unfinished visible list.
+    tree = board.render({
+      tasks: [{ ...taskA, status: 'done', completedAt: clock }, taskB],
+      filter: 'unfinished',
+    });
+    const formsAfterComplete = collectNodes(
+      tree,
+      (node) => node.type === 'form' && node.props['aria-label'] === '编辑任务',
+    );
+    assert.equal(
+      formsAfterComplete.length,
+      1,
+      'edit form must stay mounted when edited task disappears from visible list',
+    );
+    const questList = collectNodes(
+      tree,
+      (node) => node.props?.className === 'quest-list',
+    )[0];
+    const listDirectChildren = Array.isArray(questList.props.children)
+      ? questList.props.children
+      : [questList.props.children];
+    assert.equal(
+      listDirectChildren.some(
+        (child) =>
+          child?.type === 'form' && child.props?.['aria-label'] === '编辑任务',
+      ),
+      true,
+      'hidden editing form must render at top of .quest-list',
+    );
+    assert.match(nodeText(formsAfterComplete[0]), /不在当前筛选列表/);
+    const keptTitle = collectNodes(
+      formsAfterComplete[0],
+      (node) => node.type === 'input' && node.props['aria-label'] === '任务标题',
+    )[0];
+    assert.equal(keptTitle.props.value, '未保存草稿标题');
+
+    // 3. Cancel recovers cleanly from deadlock and resets onDirty(false).
+    const cancelBtn = collectNodes(
+      formsAfterComplete[0],
+      (node) => node.type === 'button' && nodeText(node).trim() === '取消编辑',
+    )[0];
+    assert(cancelBtn && !cancelBtn.props.disabled);
+    cancelBtn.props.onClick();
+    tree = board.render();
+    assert.equal(collectNodes(tree, (node) => node.type === 'form').length, 0);
+    assert.equal(dirtyEvents.at(-1), false);
+    const addBtnUnlocked = collectNodes(
+      tree,
+      (node) => node.type === 'button' && nodeText(node).trim() === '添加任务',
+    )[0];
+    assert.equal(addBtnUnlocked.props.disabled, false);
+    const filtersUnlocked = collectNodes(
+      tree,
+      (node) => node.type === 'fieldset',
+    )[0];
+    assert.equal(filtersUnlocked.props.disabled, false);
+
+    // 4. External deletion of edited task also keeps form + notice + cancel reachable.
+    const cardB = collectNodes(
+      tree,
+      (node) =>
+        node.type === 'article' && node.props['data-task-id'] === 'task-b',
+    )[0];
+    collectNodes(
+      cardB,
+      (node) => node.type === 'button' && nodeText(node).trim() === '编辑任务',
+    )[0].props.onClick({ currentTarget: mockTrigger() });
+    tree = board.render();
+    tree = board.render({ tasks: [], filter: 'unfinished' });
+    const formsAfterDelete = collectNodes(
+      tree,
+      (node) => node.type === 'form' && node.props['aria-label'] === '编辑任务',
+    );
+    assert.equal(formsAfterDelete.length, 1);
+    assert.match(nodeText(formsAfterDelete[0]), /不在任务列表/);
+    collectNodes(
+      formsAfterDelete[0],
+      (node) => node.type === 'button' && nodeText(node).trim() === '取消编辑',
+    )[0].props.onClick();
+    tree = board.render();
+    assert.equal(collectNodes(tree, (node) => node.type === 'form').length, 0);
+    assert.equal(dirtyEvents.at(-1), false);
+
+    // 5. External filter prop change hides edited task while preserving form & recovery.
+    tree = board.render({ tasks: [taskA], filter: 'unfinished' });
+    collectNodes(
+      tree,
+      (node) => node.type === 'button' && nodeText(node).trim() === '编辑任务',
+    )[0].props.onClick({ currentTarget: mockTrigger() });
+    tree = board.render();
+    tree = board.render({ tasks: [taskA], filter: 'done' });
+    assert.equal(collectNodes(tree, (node) => node.type === 'form').length, 1);
+  } finally {
+    board.unmount();
+  }
+});
+
+void test('TaskBoard safely handles malformed and out-of-range dueAt in render, edit, and submit', async () => {
+  const invalidDueValues = [
+    'not-a-date',
+    '2026-02-31T00:00:00Z',
+    '9999-12-31T16:00:00Z',
+    '+010000-01-01T00:00:00Z',
+    '+275760-09-13T00:00:00Z',
+    '0000-12-31T15:59:59Z',
+    '-000001-01-01T00:00:00Z',
+  ];
+  const saved = [];
+  const malformedTasks = invalidDueValues.map((dueAt, index) => ({
+    id: `bad-due-${index}`,
+    title: `异常截止任务 ${index}`,
+    note: '',
+    source: '个人任务',
+    status: 'inbox',
+    priority: 'normal',
+    dueAt,
+    createdAt: clock,
+  }));
+  const validBoundaryTasks = [
+    {
+      id: 'valid-normal',
+      title: '正常截止任务',
+      note: '',
+      source: '个人任务',
+      status: 'inbox',
+      priority: 'normal',
+      dueAt: '2026-05-01T16:00:00.000Z',
+      createdAt: clock,
+    },
+    {
+      id: 'valid-min',
+      title: '最早年份边界',
+      note: '',
+      source: '个人任务',
+      status: 'inbox',
+      priority: 'normal',
+      dueAt: '0001-01-01T00:00:00+08:00',
+      createdAt: clock,
+    },
+    {
+      id: 'valid-max',
+      title: '最大年份边界',
+      note: '',
+      source: '个人任务',
+      status: 'inbox',
+      priority: 'normal',
+      dueAt: '9999-12-31T15:59:59Z',
+      createdAt: clock,
+    },
+  ];
+  const board = mountTaskBoard({
+    tasks: [...malformedTasks, ...validBoundaryTasks],
+    filter: 'all',
+    onSave: async (task) => {
+      saved.push(task);
+    },
+  });
+  try {
+    let tree = board.render();
+    for (const task of malformedTasks) {
+      const card = collectNodes(
+        tree,
+        (node) =>
+          node.type === 'article' && node.props['data-task-id'] === task.id,
+      )[0];
+      const editBtn = collectNodes(
+        card,
+        (node) => node.type === 'button' && nodeText(node).trim() === '编辑任务',
+      )[0];
+      assert.doesNotThrow(
+        () => editBtn.props.onClick({ currentTarget: mockTrigger() }),
+        `opening editor for dueAt=${task.dueAt} must not throw`,
+      );
+      tree = board.render();
+      const dueInput = collectNodes(
+        tree,
+        (node) => node.type === 'input' && node.props['aria-label'] === '截止日期',
+      )[0];
+      assert.equal(
+        dueInput.props.value,
+        '',
+        `malformed/out-of-range dueAt=${task.dueAt} must fall back to empty date input`,
+      );
+      // Submit with a newly chosen valid date (must not crash comparing against editing.dueAt).
+      dueInput.props.onChange({ target: { value: '2026-06-15' } });
+      tree = board.render();
+      const form = collectNodes(tree, (node) => node.type === 'form')[0];
+      assert.doesNotThrow(() => form.props.onSubmit({ preventDefault() {} }));
+      await flushAsync();
+      tree = board.render();
+      assert.equal(
+        collectNodes(tree, (node) => node.props?.className === 'quest-error')
+          .length,
+        0,
+      );
+      assert.equal(saved.at(-1).id, task.id);
+      assert.equal(saved.at(-1).dueAt, '2026-06-15T15:59:59.000Z');
+      assert.match(
+        nodeText(
+          collectNodes(
+            tree,
+            (node) =>
+              node.type === 'article' && node.props['data-task-id'] === task.id,
+          )[0],
+        ),
+        /截止时间无效/,
+      );
+    }
+    assert.doesNotMatch(
+      nodeText(tree),
+      /Invalid Date/,
+      'cards must not render raw Invalid Date text',
+    );
+
+    // Also verify submitting a malformed task with empty due clears dueAt to null cleanly.
+    const firstMalformedCard = collectNodes(
+      tree,
+      (node) =>
+        node.type === 'article' && node.props['data-task-id'] === 'bad-due-0',
+    )[0];
+    collectNodes(
+      firstMalformedCard,
+      (node) => node.type === 'button' && nodeText(node).trim() === '编辑任务',
+    )[0].props.onClick({ currentTarget: mockTrigger() });
+    tree = board.render();
+    collectNodes(tree, (node) => node.type === 'form')[0].props.onSubmit({
+      preventDefault() {},
+    });
+    await flushAsync();
+    tree = board.render();
+    assert.equal(saved.at(-1).id, 'bad-due-0');
+    assert.equal(saved.at(-1).dueAt, null);
+
+    // Valid UTC+8 boundaries and preserving original exact timestamp on unchanged due date.
+    for (const [id, expectedInput] of [
+      ['valid-normal', '2026-05-02'],
+      ['valid-min', '0001-01-01'],
+      ['valid-max', '9999-12-31'],
+    ]) {
+      const card = collectNodes(
+        tree,
+        (node) => node.type === 'article' && node.props['data-task-id'] === id,
+      )[0];
+      collectNodes(
+        card,
+        (node) => node.type === 'button' && nodeText(node).trim() === '编辑任务',
+      )[0].props.onClick({ currentTarget: mockTrigger() });
+      tree = board.render();
+      const dueInput = collectNodes(
+        tree,
+        (node) => node.type === 'input' && node.props['aria-label'] === '截止日期',
+      )[0];
+      assert.equal(dueInput.props.value, expectedInput);
+      if (id === 'valid-normal') {
+        collectNodes(tree, (node) => node.type === 'form')[0].props.onSubmit({
+          preventDefault() {},
+        });
+        await flushAsync();
+        tree = board.render();
+        assert.equal(saved.at(-1).dueAt, '2026-05-01T16:00:00.000Z');
+      } else {
+        collectNodes(
+          tree,
+          (node) =>
+            node.type === 'button' && nodeText(node).trim() === '取消编辑',
+        )[0].props.onClick();
+        tree = board.render();
+      }
+    }
+  } finally {
+    board.unmount();
+  }
+});
+
+void test('task-board-state helpers enforce UTC+8 4-digit year bounds and form placement transitions', () => {
+  const {
+    formatDueDateInput,
+    formatDueDateDisplay,
+    resolveSubmittedDueAt,
+    resolveTaskFormPlacement,
+  } = load(
+    path.resolve(__dirname, '../modules/tasks/components/task-board-state.ts'),
+  );
+  assert.equal(formatDueDateInput(null), '');
+  assert.equal(formatDueDateInput(undefined), '');
+  assert.equal(formatDueDateInput(''), '');
+  assert.equal(formatDueDateInput('2024-02-29T10:00:00Z'), '2024-02-29');
+  assert.equal(formatDueDateInput('2026-02-29T10:00:00Z'), '');
+  assert.equal(formatDueDateInput('0000-12-31T23:59:59Z'), '0001-01-01');
+  assert.equal(formatDueDateInput('0000-12-31T15:59:59Z'), '');
+  assert.equal(formatDueDateInput('9999-12-31T15:59:59.999Z'), '9999-12-31');
+  assert.equal(formatDueDateInput('9999-12-31T16:00:00.000Z'), '');
+  assert.equal(formatDueDateDisplay(null), '未设置');
+  assert.equal(formatDueDateDisplay(''), '未设置');
+  assert.equal(formatDueDateDisplay('bad'), '截止时间无效');
+  assert.equal(resolveSubmittedDueAt('', '2026-05-01T16:00:00Z'), null);
+  assert.equal(
+    resolveSubmittedDueAt('2026-05-01', '2026-05-01'),
+    '2026-05-01T23:59:59+08:00',
+  );
+  assert.equal(
+    resolveSubmittedDueAt('2026-05-02', '2026-05-01T16:00:00.000Z'),
+    '2026-05-01T16:00:00.000Z',
+  );
+  assert.equal(
+    resolveSubmittedDueAt('2026-05-03', '2026-05-01T16:00:00.000Z'),
+    '2026-05-03T23:59:59+08:00',
+  );
+  assert.deepEqual(resolveTaskFormPlacement(false, null, [], []), {
+    location: 'none',
+    hiddenEditing: false,
+    deletedEditing: false,
+  });
+  assert.deepEqual(resolveTaskFormPlacement(true, null, [], []), {
+    location: 'top',
+    hiddenEditing: false,
+    deletedEditing: false,
+  });
+  assert.deepEqual(
+    resolveTaskFormPlacement(true, { id: 'a' }, [{ id: 'a' }], [{ id: 'a' }]),
+    { location: 'inline', hiddenEditing: false, deletedEditing: false },
+  );
+  assert.deepEqual(
+    resolveTaskFormPlacement(true, { id: 'a' }, [{ id: 'b' }], [{ id: 'a' }, { id: 'b' }]),
+    { location: 'top', hiddenEditing: true, deletedEditing: false },
+  );
+  assert.deepEqual(
+    resolveTaskFormPlacement(true, { id: 'a' }, [{ id: 'b' }], [{ id: 'b' }]),
+    { location: 'top', hiddenEditing: true, deletedEditing: true },
+  );
+});
+
+
