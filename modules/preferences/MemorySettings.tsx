@@ -49,19 +49,47 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : '偏好操作失败，请重试。';
 }
 
+type MemoryClient = ReturnType<typeof createMemoryClient>;
+
 export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   const client = useMemo(() => api ? createMemoryClient(api) : null, [api]);
+  const [ownerClient, setOwnerClient] = useState<MemoryClient | null>(client);
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const lock = useRef(false);
+  if (ownerClient !== client) {
+    setOwnerClient(client);
+    setSnapshot(null);
+    setEditor(null);
+    setConfirmation(null);
+    setError('');
+    setNotice('');
+    setBusy(false);
+  }
+  const mounted = useRef(false);
+  const activeClient = useRef<MemoryClient | null>(null);
+  const clientGeneration = useRef(0);
+  const requestEpoch = useRef(0);
+  const activeAction = useRef(0);
+  const actionSequence = useRef(0);
   const editorRef = useRef<HTMLFormElement>(null);
   const confirmationRef = useRef<HTMLFieldSetElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const editing = Boolean(editor || confirmation);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeClient.current = null;
+      clientGeneration.current += 1;
+      requestEpoch.current += 1;
+      activeAction.current = 0;
+    };
+  }, []);
 
   useEffect(() => {
     const panel = confirmationRef.current ?? editorRef.current;
@@ -73,27 +101,63 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   }, [error]);
 
   useEffect(() => {
+    const generation = ++clientGeneration.current;
+    const epoch = ++requestEpoch.current;
+    activeClient.current = client;
+    activeAction.current = 0;
     if (!client) return;
     let active = true;
     void client.getSnapshot().then(data => {
-      if (active) { setSnapshot(data); setError(''); }
-    }).catch(cause => { if (active) setError(message(cause)); });
-    return () => { active = false; };
+      if (active && mounted.current && activeClient.current === client
+        && generation === clientGeneration.current && epoch === requestEpoch.current) {
+        setSnapshot(data);
+        setError('');
+      }
+    }).catch(cause => {
+      if (active && mounted.current && activeClient.current === client
+        && generation === clientGeneration.current && epoch === requestEpoch.current) {
+        setError(message(cause));
+      }
+    });
+    return () => {
+      active = false;
+      if (activeClient.current === client) activeClient.current = null;
+      clientGeneration.current += 1;
+      requestEpoch.current += 1;
+      activeAction.current = 0;
+    };
   }, [client]);
 
   async function run(operation: () => Promise<MemorySnapshot>, success: string) {
-    if (lock.current) return;
-    lock.current = true; setBusy(true); setError(''); setNotice('');
+    if (!client || !mounted.current || activeClient.current !== client || activeAction.current !== 0) return;
+    const generation = clientGeneration.current;
+    const epoch = ++requestEpoch.current;
+    const actionId = ++actionSequence.current;
+    activeAction.current = actionId;
+    setBusy(true); setError(''); setNotice('');
+    const isCurrent = () => mounted.current && activeClient.current === client
+      && generation === clientGeneration.current && epoch === requestEpoch.current
+      && activeAction.current === actionId;
     try {
       const data = await operation();
+      if (!isCurrent()) return;
       setSnapshot(data); setEditor(null); setConfirmation(null); setNotice(success);
-    } catch (cause) { setError(message(cause)); }
-    finally { lock.current = false; setBusy(false); }
+    } catch (cause) {
+      if (!isCurrent()) return;
+      setError(message(cause));
+    } finally {
+      if (activeAction.current === actionId) {
+        activeAction.current = 0;
+        if (mounted.current && activeClient.current === client && generation === clientGeneration.current) {
+          setBusy(false);
+        }
+      }
+    }
   }
 
   function save(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!client || !editor || lock.current) return;
+    if (!client || !editor || !mounted.current || activeClient.current !== client || activeAction.current !== 0) return;
     let data: CreateMemoryInput;
     try { data = input(editor); }
     catch (cause) { setError(message(cause)); return; }
@@ -106,7 +170,7 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
   }
 
   function confirm() {
-    if (!client || !confirmation || lock.current) return;
+    if (!client || !confirmation || !mounted.current || activeClient.current !== client || activeAction.current !== 0) return;
     const options = { userConfirmed: true as const, expectedVersion: confirmation.version };
     switch (confirmation.kind) {
       case 'global': void run(() => client.setMemoryEnabled(confirmation.enabled, options), confirmation.enabled ? 'Memory 已开启。' : 'Memory 已关闭，记录已保留。'); break;
