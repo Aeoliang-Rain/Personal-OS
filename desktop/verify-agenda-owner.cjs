@@ -104,6 +104,39 @@ void test('Calendar training schedule and Wellness documents commit or roll back
   assert.equal(execute(command('calendar',{events:[]})).state.workouts[0].scheduleEventId,undefined);
 }));
 
+void test('Calendar reconciliation keeps midnight, long, and prefix-only training edits valid for Fitness writes', () => fixture(({ command, execute }) => {
+  const { load } = require('../tooling/module-dev/load-test-module.cjs');
+  const { validateWorkout } = load(path.resolve(__dirname, '../modules/fitness/health.ts'));
+  const workout = {
+    id: 'fixture-training-bounds', date: event.date, startTime: event.startTime, duration: 30,
+    title: '上肢训练', exercises: '卧推', completed: false, status: 'planned', scheduleEventId: event.id,
+  };
+  const scheduled = { ...event, title: '健身 · 上肢训练', taskId: undefined };
+  execute(command('training', { events: [scheduled], workouts: [workout], health: { version: 1, advice: [] } }));
+
+  const midnightEvent = { ...scheduled, startTime: '23:00', endTime: '00:00', endDate: '2090-12-04' };
+  const afterMidnight = execute(command('calendar', { events: [midnightEvent] })).state.workouts[0];
+  assert.equal(afterMidnight.startTime, '23:00');
+  assert.equal(afterMidnight.duration, 60);
+  assert.equal(afterMidnight.title, '上肢训练');
+  assert.equal(validateWorkout(afterMidnight), '');
+  assert.equal(execute(command('fitness', { workouts: [{ ...afterMidnight, notes: '夜间调整后可继续编辑' }] })).state.workouts[0].duration, 60);
+
+  const stretchedEvent = { ...scheduled, startTime: '09:00', endTime: '16:00', endDate: event.date };
+  const afterStretch = execute(command('calendar', { events: [stretchedEvent] })).state.workouts[0];
+  assert.equal(afterStretch.startTime, '09:00');
+  assert.equal(afterStretch.duration, 360);
+  assert.equal(validateWorkout(afterStretch), '');
+  assert.equal(execute(command('fitness', { workouts: [{ ...afterStretch, notes: '长时段调整后可继续编辑' }] })).state.workouts[0].duration, 360);
+
+  const prefixOnlyEvent = { ...scheduled, title: '健身 · ', startTime: '10:00', endTime: '10:45', endDate: event.date };
+  const afterPrefixOnly = execute(command('calendar', { events: [prefixOnlyEvent] })).state.workouts[0];
+  assert.equal(afterPrefixOnly.title, '上肢训练');
+  assert.equal(afterPrefixOnly.duration, 45);
+  assert.equal(validateWorkout(afterPrefixOnly), '');
+  assert.equal(execute(command('fitness', { workouts: [{ ...afterPrefixOnly, notes: '前缀标题后可继续编辑' }] })).state.workouts[0].title, '上肢训练');
+}));
+
 void test('health owners reject mixed snapshots and concurrent document edits without replaying a lost response', () => fixture(({ store, command, execute, owner }) => {
   for (const key of ['workouts', 'health', 'meals', 'nutritionGoals', 'bodyProfile']) {
     assert.throws(() => owner.assertLegacy({ chatHistory: [], [key]: [] }), /OWNER_CHANGED/);
