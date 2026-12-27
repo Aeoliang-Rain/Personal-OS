@@ -42,6 +42,20 @@ function course(id = 'c1', name = '示例课程28', start = '15:00', end = '17:0
   return { id, name, day: position.day, row: 3, span: 1, time: `${start}–${end}`, activeWeeks: [position.week] };
 }
 
+test('calendar inspection intersects a morning before limiting and retains all-day results', async () => {
+  const events = [
+    ['早餐', '06:30', '08:00'], ['通勤', '07:30', '08:30'],
+    ['理发', '10:00', '11:00'], ['午饭', '12:00', '13:00'], ['超市', '15:00', '16:00'],
+  ].map(([title, startTime, endTime]) => ({ id: title, date: tomorrow, title, startTime, endTime }));
+  const opts = options({ readContext: async () => data({ calendar: { events } }) });
+  const result = await runPlanningAgent('查看明天上午的日程', opts);
+  assert.equal(result.status, 'query');
+  assert.match(result.reply, /通勤[\s\S]*理发/);
+  assert.doesNotMatch(result.reply, /早餐|午饭|超市/);
+  const full = await runPlanningAgent('查看明天日程', opts);
+  for (const event of events) assert.ok(full.reply.includes(event.title));
+});
+
 test('A: same task and deadline survive tomorrow, evening, then +30 minutes through the real service and Adapter', async () => {
   let result = proposal(await runPlanningAgent('帮我安排完成光电子作业，大概两小时，周五交', options()));
   const original = result.dialogue;

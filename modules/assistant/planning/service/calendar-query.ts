@@ -22,7 +22,17 @@ export async function queryCalendar(input: string, options: PlanningServiceOptio
     const availability = calculateAvailability(context, { now: options.now(), minDurationMinutes: state.durationMinutes ?? 1,
       dailyWindow: state.dailyWindow ?? { startTime: '00:00', endTime: '00:00' } });
     const free = /空|有时间|找.*时间/.test(input);
-    const entries = free ? availability.freeSlots : context.events;
+    const windows: { start: number; end: number }[] = [];
+    const { startTime, endTime } = availability.dailyWindow;
+    for (let date = range.startDate; date <= range.endDate; date = shiftDate(date, 1)) {
+      const endDate = endTime === '00:00' ? shiftDate(date, 1) : date;
+      windows.push({
+        start: Date.parse(`${date}T${startTime}:00+08:00`),
+        end: Date.parse(`${endDate}T${endTime}:00+08:00`),
+      });
+    }
+    const entries = free ? availability.freeSlots : context.events.filter(event =>
+      windows.some(window => Date.parse(event.startAt) < window.end && Date.parse(event.endAt) > window.start));
     const limit = options.responseDetail === 'concise' ? 4 : options.responseDetail === 'detailed' ? 28 : 14;
     const lines = entries.slice(0, limit).map(item => `${item.date} ${item.startTime}–${item.endDate !== item.date ? `${item.endDate} ` : ''}${item.endTime}${'title' in item ? ` ${item.title}` : ''}`);
     return { handled: true, status: 'query', reply: lines.length
