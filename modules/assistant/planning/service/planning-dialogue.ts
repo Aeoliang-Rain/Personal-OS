@@ -284,6 +284,7 @@ export function dialogueRequestOptions(
 ): {
   options: PlanningRequestOptions;
   defaultDuration: boolean;
+  invalidRecordedDuration: boolean;
   deadline: string | null;
 } {
   const today = new Date(Date.parse(now) + 8 * 3600000)
@@ -302,9 +303,21 @@ export function dialogueRequestOptions(
     endDate: lastDay < shiftDate(today, 6) ? lastDay : shiftDate(today, 6),
   };
   const recorded = task?.remainingMinutes ?? task?.estimatedMinutes ?? null;
+  const zeroRemaining = task?.remainingMinutes === 0;
+  const usableRecorded =
+    recorded !== null &&
+    Number.isInteger(recorded) &&
+    recorded >= 1 &&
+    recorded <= 1440
+      ? recorded
+      : null;
+  const invalidRecordedDuration =
+    state.durationMinutes === null &&
+    recorded !== null &&
+    recorded !== 0 &&
+    usableRecorded === null;
   const durationMinutes =
-    state.durationMinutes ??
-    (recorded && recorded > 0 ? recorded : DEFAULT_EVENT_DURATION_MINUTES);
+    state.durationMinutes ?? usableRecorded ?? DEFAULT_EVENT_DURATION_MINUTES;
   return {
     options: {
       now,
@@ -318,7 +331,12 @@ export function dialogueRequestOptions(
         selectedTaskIds: state.selectedTaskIds,
       },
     },
-    defaultDuration: state.durationMinutes === null && recorded === null,
+    defaultDuration:
+      state.durationMinutes === null &&
+      !zeroRemaining &&
+      usableRecorded === null &&
+      !invalidRecordedDuration,
+    invalidRecordedDuration,
     deadline,
   };
 }

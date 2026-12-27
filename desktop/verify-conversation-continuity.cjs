@@ -354,3 +354,91 @@ test('card edits remain part of the same dialogue; duration follow-up uses the v
   const editExpired = reflectPlanningDraft(expired, [{ ...first.input.actions[0], startTime: '' }]);
   assert.equal(reflectPlanningDraft(editExpired, first.input.actions).draft.status, 'invalid', 'card repair cannot revive expired evidence');
 });
+
+test('dialogueRequestOptions flags out-of-range/non-integer/negative recorded durations and marks zero estimate as defaultDuration', () => {
+  const { dialogueRequestOptions, updatePlanningDialogue } = loadTs(path.join(__dirname, '../lib/agent/service/planning-dialogue.ts'));
+  const base = updatePlanningDialogue('帮我安排毕业设计', null, ['p1'], at, false);
+  const oversized = dialogueRequestOptions(base, at, { remainingMinutes: null, estimatedMinutes: 1800, dueAt: null });
+  assert.equal(oversized.invalidRecordedDuration, true);
+  assert.equal(oversized.defaultDuration, false);
+  assert.equal(oversized.options.constraints.durationMinutes, 60);
+
+  const fractional = dialogueRequestOptions(base, at, { remainingMinutes: null, estimatedMinutes: 45.5, dueAt: null });
+  assert.equal(fractional.invalidRecordedDuration, true);
+  assert.equal(fractional.defaultDuration, false);
+
+  const negative = dialogueRequestOptions(base, at, { remainingMinutes: null, estimatedMinutes: -10, dueAt: null });
+  assert.equal(negative.invalidRecordedDuration, true);
+  assert.equal(negative.defaultDuration, false);
+
+  const maxValid = dialogueRequestOptions(base, at, { remainingMinutes: null, estimatedMinutes: 1440, dueAt: null });
+  assert.equal(maxValid.invalidRecordedDuration, false);
+  assert.equal(maxValid.defaultDuration, false);
+  assert.equal(maxValid.options.constraints.durationMinutes, 1440);
+
+  const zeroEstimate = dialogueRequestOptions(base, at, { remainingMinutes: null, estimatedMinutes: 0, dueAt: null });
+  assert.equal(zeroEstimate.invalidRecordedDuration, false);
+  assert.equal(zeroEstimate.defaultDuration, true);
+  assert.equal(zeroEstimate.options.constraints.durationMinutes, 60);
+
+  const zeroRemaining = dialogueRequestOptions(base, at, { remainingMinutes: 0, estimatedMinutes: 60, dueAt: null });
+  assert.equal(zeroRemaining.invalidRecordedDuration, false);
+  assert.equal(zeroRemaining.defaultDuration, false);
+
+  const explicit = { ...base, durationMinutes: 120 };
+  const overridden = dialogueRequestOptions(explicit, at, { remainingMinutes: null, estimatedMinutes: 1800, dueAt: null });
+  assert.equal(overridden.invalidRecordedDuration, false);
+  assert.equal(overridden.defaultDuration, false);
+  assert.equal(overridden.options.constraints.durationMinutes, 120);
+});
+
+test('out-of-range and fractional recorded task durations clarify while retaining task and window for duration follow-up', async () => {
+  const capstone = { ...task, id: 'cap1', title: '毕业设计', estimatedMinutes: 1800, remainingMinutes: null };
+  const readCapstone = async () => data({ tasks: { tasks: [capstone] } });
+  const first = await runPlanningAgent('帮我安排明天上午毕业设计', options({ readContext: readCapstone }));
+  assert.equal(first.status, 'clarification');
+  assert.equal('input' in first, false);
+  assert.match(first.reply, /超出单次可安排范围（1–1440 分钟）/);
+  assert.deepEqual(first.dialogue.selectedTaskIds, ['cap1']);
+  assert.deepEqual(first.dialogue.timeframe, { startDate: tomorrow, endDate: tomorrow });
+  assert.deepEqual(first.dialogue.dailyWindow, { startTime: '08:00', endTime: '12:00' });
+  const follow = proposal(await continueWith('120分钟', first, { readContext: readCapstone }));
+  assert.equal(follow.input.taskId, 'cap1');
+  assert.equal(follow.input.actions[0].date, tomorrow);
+  assert.equal(follow.input.actions[0].startTime, '08:00');
+  assert.equal(follow.input.actions[0].endTime, '10:00');
+  assert.equal(follow.dialogue.durationMinutes, 120);
+
+  const remOversized = { ...task, id: 'cap2', title: '大论文修改', estimatedMinutes: 60, remainingMinutes: 1500 };
+  const readRem = async () => data({ tasks: { tasks: [remOversized] } });
+  const remFirst = await runPlanningAgent('帮我安排大论文修改', options({ readContext: readRem }));
+  assert.equal(remFirst.status, 'clarification');
+  assert.deepEqual(remFirst.dialogue.selectedTaskIds, ['cap2']);
+
+  const fractional = { ...task, id: 'frac1', title: '电路实验预习', estimatedMinutes: 45.5, remainingMinutes: null };
+  const readFrac = async () => data({ tasks: { tasks: [fractional] } });
+  const fracFirst = await runPlanningAgent('帮我安排明天下午电路实验预习', options({ readContext: readFrac }));
+  assert.equal(fracFirst.status, 'clarification');
+  assert.match(fracFirst.reply, /1–1440/);
+  assert.deepEqual(fracFirst.dialogue.selectedTaskIds, ['frac1']);
+  const fracFollow = proposal(await continueWith('45分钟', fracFirst, { readContext: readFrac }));
+  assert.equal(fracFollow.input.taskId, 'frac1');
+  assert.equal(fracFollow.input.actions[0].date, tomorrow);
+  assert.equal(fracFollow.input.actions[0].startTime, '12:00');
+  assert.equal(fracFollow.input.actions[0].endTime, '12:45');
+
+  const zeroEst = { ...task, id: 'zero1', title: '整理实验记录', estimatedMinutes: 0, remainingMinutes: null };
+  const readZeroEst = async () => data({ tasks: { tasks: [zeroEst] } });
+  const asked = await runPlanningAgent('帮我安排明天下午整理实验记录', options({ readContext: readZeroEst, askForMissingDuration: true }));
+  assert.equal(asked.status, 'clarification');
+  assert.equal(asked.reply, '这项安排需要多少分钟？');
+  assert.deepEqual(asked.dialogue.selectedTaskIds, ['zero1']);
+  const supplied = proposal(await continueWith('90分钟', asked, { readContext: readZeroEst, askForMissingDuration: true }));
+  assert.equal(supplied.input.taskId, 'zero1');
+  assert.equal(supplied.input.actions[0].startTime, '12:00');
+  assert.equal(supplied.input.actions[0].endTime, '13:30');
+  const conciseDefault = proposal(await runPlanningAgent('帮我安排明天下午整理实验记录', options({ readContext: readZeroEst, responseDetail: 'concise' })));
+  assert.equal(conciseDefault.input.actions[0].endTime, '13:00');
+  assert.match(conciseDefault.reply, /默认 1 小时/);
+});
+
