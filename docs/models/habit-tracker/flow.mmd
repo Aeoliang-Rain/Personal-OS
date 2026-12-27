@@ -1,0 +1,39 @@
+sequenceDiagram
+    participant U as 用户
+    participant UI as HabitTrackerPage / Card
+    participant S as habitTrackerStore
+    participant M as model.ts
+    participant L as localStorage
+    participant T as 其他标签页
+
+    UI->>S: subscribe(listener)
+    S->>L: getItem("qishi-standalone-habit-tracker-v1")
+    alt 数据有效或为空
+        L-->>S: 原始 JSON 或 null
+        S->>M: validateHabitSnapshot
+        M-->>S: HabitSnapshot (status = ready)
+    else JSON 或结构损坏
+        L-->>S: 损坏字符串
+        S-->>UI: status = corrupt + rawBackup（不覆写存储）
+    end
+
+    U->>UI: 点击今日打卡 / 昨日补卡
+    UI->>S: toggleCheckin(habitId, targetDate, todayIso)
+    S->>M: toggleSnapshotHabitCheckin
+    alt 未来日期 / 无效日期 / 已归档 / corrupt
+        M-->>S: error
+        S-->>UI: 保持原状态并展示提示
+    else 校验通过
+        M-->>S: 新 HabitSnapshot
+        S->>L: setItem(key, JSON)
+        alt QuotaExceededError / SecurityError
+            L-->>S: 抛出异常
+            S-->>UI: 保持旧快照并提示写入失败
+        else 写入成功
+            S-->>UI: 通知订阅者更新进度与热力图
+            L-->>T: storage 事件（仅同步本模块键）
+        end
+    end
+
+    UI->>S: unsubscribe()
+    S->>S: 最后一个订阅者退出时 removeEventListener("storage")

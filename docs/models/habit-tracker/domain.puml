@@ -1,0 +1,78 @@
+@startuml
+title 每日习惯与连续打卡 · 领域与存储模型
+skinparam classAttributeIconSize 0
+hide empty methods
+
+class HabitTrackerManifest <<StandaloneModule>> {
+  id : "habit-tracker"
+  standalone : true
+  contractVersion : 1
+  pages : ["habit-tracker.page"]
+  navigation : ["habit-tracker.nav"]
+  dashboardCards : ["habit-tracker.card"]
+  context : readHabitTrackerSummary()
+}
+
+interface HabitStore {
+  storageKey : "qishi-standalone-habit-tracker-v1"
+  getState() : HabitStoreState
+  subscribe(listener) : unsubscribe
+  addHabit(input, todayIso?)
+  updateHabit(habitId, input)
+  setArchived(habitId, archived)
+  deleteHabit(habitId)
+  toggleCheckin(habitId, dateIso, todayIso?)
+  importSnapshot(input)
+  resetAll()
+  readAiSummary(todayIso?) : string
+}
+
+class HabitStoreState {
+  status : "ready" | "corrupt"
+  rawBackup : string | null
+  corruptReason : string | null
+  persistent : boolean
+  storageNotice : string | null
+}
+
+class HabitSnapshot {
+  version : 1
+}
+
+class HabitRecord {
+  id : string
+  name : string
+  category : "学习" | "健康" | "作息" | "生活"
+  weeklyTarget : 1..7
+  archived : boolean
+  createdDate : YYYY-MM-DD
+  checkins : YYYY-MM-DD[]
+}
+
+class HabitStats {
+  checkedToday : boolean
+  checkedYesterday : boolean
+  currentStreak : number
+  longestStreak : number
+  last7Count : number
+  last7Rate : number
+  last28Count : number
+  last28Rate : number
+  thisWeekCount : number
+  weeklyTargetMet : boolean
+}
+
+class HeatmapCell {
+  date : YYYY-MM-DD
+  weekday : 1..7
+  checked : boolean
+  isToday : boolean
+}
+
+HabitTrackerManifest ..> HabitStore : 读取摘要
+HabitStore --> "1" HabitStoreState : 当前状态
+HabitStoreState "1" *-- "1" HabitSnapshot : snapshot
+HabitSnapshot "1" *-- "0..30" HabitRecord : habits
+HabitRecord ..> HabitStats : computeHabitStats(todayIso)
+HabitStats "1" *-- "28" HeatmapCell : heatmap28
+@enduml
