@@ -124,6 +124,22 @@ test('E: multiple targets ask one inline question; a numbered answer retains ear
   assert.equal(result.input.actions[0].startTime, '17:00');
 });
 
+test('historical queries read only the calendar while past planning remains blocked', async () => {
+  const events = [{ id: 'e', title: '昨日事项', date: '2026-10-19', startTime: '09:00', endTime: '11:00' }];
+  for (const when of ['昨天', '2026-10-18至2026-10-19']) {
+    const result = await runPlanningAgent('查看' + when + '的日程', options({ readContext: async query => {
+      assert.deepEqual(query.requiredContext, ['calendar']);
+      return data({ calendar: { events } });
+    } }));
+    assert.equal(result.status, 'query');
+    assert.match(result.reply, /昨日事项/);
+    assert.ok(!('input' in result));
+  }
+  const plan = await runPlanningAgent('帮我安排昨天光电子作业', options());
+  assert.equal(plan.status, 'clarification');
+  assert.match(plan.reply, /过去/);
+});
+
 test('E: multiple matching titles and courses are disambiguated within the original request', async () => {
   const duplicate = { ...task, id: 'hw3' };
   const readContext = async () => data({ tasks: { tasks: [task, duplicate] },
