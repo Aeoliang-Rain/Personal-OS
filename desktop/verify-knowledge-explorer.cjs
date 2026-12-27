@@ -145,4 +145,31 @@ void (async () => {
     ctx.sql(db=>{const row=db.prepare("SELECT * FROM knowledge_explorer_nodes WHERE kind='file'").get(); assert(!Object.values(row).some(value=>String(value).includes('Magnetic domain structure')));});
     assert.deepEqual(fs.readFileSync(original),bytes); assert.equal(fs.statSync(original).mtimeMs,mtime); assert(fs.readdirSync(ctx.data).every(name=>/^knowledge.sqlite(?:-wal|-shm)?$/.test(name)));
   }));
+  void test('short normalized course names do not match unrelated folder basenames in explorerSource, while exact C++ and R folders match', () => fixture(async ctx => {
+    ctx.write('Docs/week1/reading.pdf', 'docs reading');
+    ctx.write('Physics/week2/notes.pdf', 'physics notes');
+    ctx.write('C#/week1/code.pdf', 'csharp code');
+    ctx.write('C++/week1/lecture.pdf', 'cpp lecture');
+    ctx.write('archive/c++/week2/lab.pdf', 'cpp lowercase lab');
+    ctx.write('Reports/week1/summary.pdf', 'reports summary');
+    ctx.write('R/week1/script.pdf', 'r script');
+    ctx.write('2025 半导体物理/week1/handout.pdf', 'semiconductor handout');
+    await ctx.scan();
+    for (const [query, courseName, expectedDir] of [
+      ['reading.pdf', 'C++', path.join(ctx.source, 'Docs', 'week1')],
+      ['notes.pdf', 'C++', path.join(ctx.source, 'Physics', 'week2')],
+      ['code.pdf', 'C++', path.join(ctx.source, 'C#', 'week1')],
+      ['lecture.pdf', 'C++', path.join(ctx.source, 'C++')],
+      ['lab.pdf', 'C++', path.join(ctx.source, 'archive', 'c++')],
+      ['summary.pdf', 'R', path.join(ctx.source, 'Reports', 'week1')],
+      ['script.pdf', 'R', path.join(ctx.source, 'R')],
+      ['handout.pdf', '半导体物理', path.join(ctx.source, '2025 半导体物理')],
+    ]) {
+      const entry = ctx.browse({ query }).entries[0];
+      await ctx.manager.setProfileOverride(entry.hash, { category: null, courseName });
+      const next = ctx.browse({ query }).entries[0];
+      assert.equal(next.source.path, expectedDir, `${query} (${courseName})`);
+      assert.equal(next.source.name, path.basename(expectedDir), `${query} (${courseName})`);
+    }
+  }));
 })().catch(error=>{console.error(error);process.exitCode=1;});

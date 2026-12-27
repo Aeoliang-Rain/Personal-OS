@@ -276,4 +276,42 @@ void test('unique long course title stems reconcile folder aliases locally, with
   assert.equal(view.course.courseId, 'magnetism'); assert(ctx.calls[0].input.knownCourses.includes('星光场与磁性物理'));
   const count = ctx.calls.length; await ctx.manager.listKnowledgeCourses(); assert.equal(ctx.manager.getDocumentProfile(file.hash).course.courseId, 'magnetism'); assert.equal(ctx.calls.length, count);
 }));
+
+void test('short normalized course names do not trigger false content matches in metadataHints or associateCourse', () => fixture(async ctx => {
+  const { associateCourse, metadataHints } = ctx.load('analysis/course-association.ts');
+  const folder = { id: 'folder-1', path: path.join(ctx.root, '课程资料'), name: '课程资料', enabled: true, createdAt: '', updatedAt: '' };
+  const file = { id: 'f1', hash: 'h1', path: path.join(folder.path, 'notes.txt'), filename: 'notes.txt', extension: 'txt', size: 32,
+    sourceFolderId: folder.id, createdAt: '', modifiedAt: '', indexedAt: '',
+    locations: [{ path: path.join(folder.path, 'notes.txt'), filename: 'notes.txt', extension: 'txt', size: 32, sourceFolderId: folder.id, createdAt: '', modifiedAt: '' }] };
+  const shortCourses = [{ id: 'cpp', name: 'C++' }, { id: 'r', name: 'R' }, { id: 'cs', name: 'C#' }];
+  const unrelated = 'Chapter 1: force and motion, cos(x)';
+
+  const multiHints = metadataHints(file, [folder], unrelated, shortCourses);
+  assert.deepEqual(multiHints.contentCourses, []);
+  assert.deepEqual(associateCourse(file.filename, multiHints, null, shortCourses), { courseName: null, courseId: null, source: 'none' });
+
+  for (const single of shortCourses) {
+    const hints = metadataHints(file, [folder], unrelated, [single]);
+    assert.deepEqual(hints.contentCourses, [], single.name);
+    assert.deepEqual(associateCourse(file.filename, hints, null, [single]), { courseName: null, courseId: null, source: 'none' }, single.name);
+  }
+
+  assert.deepEqual(
+    associateCourse(file.filename, { categories: [], folderNames: [], filenameCourse: null, contentCourses: ['C++'] }, null, shortCourses),
+    { courseName: null, courseId: null, source: 'none' },
+  );
+
+  const mixedCourses = [...shortCourses, { id: 'semiconductor', name: '半导体物理' }];
+  const validHints = metadataHints(file, [folder], 'Chapter 1: 半导体物理基础', mixedCourses);
+  assert.deepEqual(validHints.contentCourses, ['半导体物理']);
+  assert.deepEqual(associateCourse(file.filename, validHints, null, mixedCourses), { courseName: '半导体物理', courseId: 'semiconductor', source: 'existing' });
+
+  ctx.courses.splice(0, ctx.courses.length, { id: 'cpp', name: 'C++' });
+  ctx.respond(input => ({ result: result(input, { courseName: null }), model: 'fixture' }));
+  const added = await ctx.add(unrelated, 'notes.txt');
+  const view = await ctx.analyze(added.file.hash);
+  assert.deepEqual(ctx.calls.at(-1).input.hints.contentCourses, []);
+  assert.deepEqual(ctx.calls.at(-1).input.knownCourses, []);
+  assert.deepEqual(view.course, { courseName: null, courseId: null, source: 'none' });
+}));
 })().catch(error => { console.error(error); process.exitCode = 1; });
