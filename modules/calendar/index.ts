@@ -4,6 +4,7 @@ export { prepareEvent } from './events';
 export { parseQuickEvent } from './quick-parse';
 export { checkConflicts, queryAvailability, findFreeSlots } from './availability';
 export * from './format';
+export { courseReviewDraft, replaceCourseReview } from './review-draft';
 export * from './schedule-safety';
 export * from './china-holidays';
 export type * from './import/types';
