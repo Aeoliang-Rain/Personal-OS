@@ -10,7 +10,10 @@ const boundedText = (value, label, max = 160) => {
   return text;
 };
 
-export function parseWeekList(input) {
+export function parseWeekList(raw) {
+  const input = clean(raw)
+    // Preserve list boundaries before stripping ordinal markers and padding.
+    .replace(/(\d)(?:\s*周\s*第?\s*|\s*第\s*|\s+)(?=\d)/g, '$1,');
   let text = clean(input).replace(/[第周\s]/g, '').replace(/[–—~～至]/g, '-').replace(/[，、;；]/g, ',');
   const odd = /单|odd/i.test(text), even = /双|even/i.test(text);
   if (odd && even) fail('单周与双周请拆成两条教学安排');
