@@ -22,17 +22,10 @@ import { courseGrades } from '../modules/course-grades/manifest';
 import { readingLog } from '../modules/reading-log/manifest';
 import { studyBudget } from '../modules/study-budget/manifest';
 import { flashcards } from '../modules/flashcards/manifest';
+import { applicationTracker } from '../modules/application-tracker/manifest';
 
 // Add self-contained modules here once for navigation, dashboard, preview and local AI context.
-export const standaloneModules: readonly StandaloneModule[] = [
-  gpaPlanner,
-  examSprint,
-  habitTracker,
-  courseGrades,
-  readingLog,
-  studyBudget,
-  flashcards,
-];
+export const standaloneModules: readonly StandaloneModule[] = [gpaPlanner, examSprint, habitTracker, courseGrades, readingLog, studyBudget, flashcards, applicationTracker];
 
 export const rendererModules = { personalTools, character, calendar, tasks, knowledge, fitness, nutrition, assistant, preferences, suggestions, focusReview } as const;
 

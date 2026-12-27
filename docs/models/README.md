@@ -53,6 +53,7 @@ flowchart TB
 | [阅读进度](reading-log/README.md) | 独立模块：文献进度、节奏速率、隔离存储与摘要 | [流程](reading-log/flow.mmd) | [结构](reading-log/domain.puml) |
 | [学习预算](study-budget/README.md) | 独立扩展模块：月度生活费与学习支出预算包、整数分记账与消耗预测 | [流程](study-budget/flow.mmd) | [结构](study-budget/domain.puml) |
 | [课程闪卡](flashcards/README.md) | SM-2 间隔复习、批量导入预览、隔离存储与讲义导出 | [流程](flashcards/flow.mmd) | [结构](flashcards/domain.puml) |
+| [申请投递追踪](application-tracker/README.md) | 独立投递管线、纯文本材料清单、倒计时、漏斗与隔离存储 | [流程](application-tracker/flow.mmd) | [结构](application-tracker/domain.puml) |
 
 ## 宿主与基础设施
 
