@@ -93,6 +93,9 @@ function catalogReply(data: KnowledgeToolResult['data'], countOnly: boolean) {
   if (countOnly) return count;
   const lines = [count, `其中 ${data.searchable} 份可检索正文。`];
   if (Array.isArray(data.documents)) {
+    if (data.documents.length < data.total) {
+      lines.push(`当前展示 ${data.documents.length} 份，可指定课程或分类缩小范围。`);
+    }
     for (const item of data.documents) lines.push(`- ${item.title}`);
   } else if (Array.isArray(data.courses)) {
     for (const item of data.courses) lines.push(`- ${item.name}（${item.count} 份）`);
