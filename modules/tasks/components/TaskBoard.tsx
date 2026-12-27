@@ -486,7 +486,11 @@ export function TaskBoard({
           })}
           {!visible.length && (
             <p className="quest-empty">
-              这里还没有任务。可以先记录目标，稍后再安排时间。
+              {!tasks.length ? '这里还没有任务。可以先记录目标，稍后再安排时间。' : <>
+                当前“{TASK_FILTERS.find(([key]) => key === filter)?.[1]}”筛选下没有匹配的任务。
+                <Button variant="outline" size="sm" disabled={busy || formOpen}
+                  onClick={() => onFilterChange('all')}>查看全部</Button>
+              </>}
             </p>
           )}
         </div>
