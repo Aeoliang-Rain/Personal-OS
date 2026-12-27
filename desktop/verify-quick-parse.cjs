@@ -107,6 +107,47 @@ assert.equal(eveningRange.endTime, '21:00');
 const invalidDate = parseQuickEvent('2026年13月1日开会', '2026-09-22');
 assert.match(invalidDate.error, /日期无效/);
 
+// 月日顺延：2月29日跨越非闰年与世纪非闰年（2100），且不得产出 2029-02-29 这类非法日期。
+const leapAfter = parseQuickEvent('2月29日 体检', '2028-03-01');
+assert.equal(leapAfter.error, undefined);
+assert.equal(leapAfter.date, '2032-02-29');
+assert.equal(leapAfter.title, '体检');
+
+const leapFromNonLeap = parseQuickEvent('2月29日 体检', '2027-06-01');
+assert.equal(leapFromNonLeap.error, undefined);
+assert.equal(leapFromNonLeap.date, '2028-02-29');
+assert.equal(leapFromNonLeap.title, '体检');
+
+assert.equal(parseQuickEvent('2月29日 体检', '2028-02-29').date, '2028-02-29');
+assert.equal(parseQuickEvent('2-29 体检', '2028-01-15').date, '2028-02-29');
+assert.equal(parseQuickEvent('2月29日 体检', '2096-03-01').date, '2104-02-29');
+assert.equal(parseQuickEvent('3月5日 复查', '2026-09-20').date, '2027-03-05');
+
+// 永远不可能存在的月日继续报错。
+for (const bad of ['2月30日 开会', '4月31日 开会', '13月1日 开会', '0月5日 开会', '5月0日 开会']) {
+  assert.match(parseQuickEvent(bad, today).error, /日期无效/);
+}
+
+// X号 / X日顺延：目标日期在当前月或下月不存在时，持续顺延到下一个含该日的有效月份。
+const dayRollSkipFeb = parseQuickEvent('30号 交报告', '2026-01-31');
+assert.equal(dayRollSkipFeb.date, '2026-03-30');
+assert.equal(dayRollSkipFeb.title, '交报告');
+
+const dayRollFromFeb = parseQuickEvent('31号 开会', '2026-02-10');
+assert.equal(dayRollFromFeb.date, '2026-03-31');
+assert.equal(dayRollFromFeb.title, '开会');
+
+assert.equal(parseQuickEvent('31日 复盘', '2026-04-10').date, '2026-05-31');
+assert.equal(parseQuickEvent('29号 体检', '2026-02-10').date, '2026-03-29');
+assert.equal(parseQuickEvent('29号 体检', '2028-02-10').date, '2028-02-29');
+assert.equal(parseQuickEvent('30号 开会', '2026-12-31').date, '2027-01-30');
+assert.equal(parseQuickEvent('31号 总结', '2026-01-31').date, '2026-01-31');
+
+// 无效日号（0号/32号）不作为日期解析。
+assert.equal(parseQuickEvent('0号 开会', today).date, undefined);
+assert.equal(parseQuickEvent('32号 开会', today).date, undefined);
+assert.equal(parseQuickEvent('明天 32号 开会', today).date, '2026-09-21');
+
 // 界面接线：解析器已接入“安排一段时间”表单。
 const source = fs.readFileSync(path.join(__dirname, '../app/page.tsx'), 'utf8');
 const editor = fs.readFileSync(path.join(__dirname, '../modules/calendar/components/EventEditor.tsx'), 'utf8');
