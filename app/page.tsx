@@ -358,6 +358,7 @@ export default function Home() {
   const [pendingImport, setPendingImport] = useState<QishiBackup | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const backupImportLock = useRef(false);
+  const [choosingBackup, setChoosingBackup] = useState(false);
   const [openAtLogin, setOpenAtLogin] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState(false);
@@ -1405,10 +1406,15 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
 
   const importScheduleFile = async () => {
     if (!window.qishiDesktop) { showNotice('请将 JSON 内容粘贴到下方导入框'); return; }
+    if (choosingBackup || backupImportLock.current) return;
+    setChoosingBackup(true);
+    setPendingImport(null);
+    backupToolsBasis.current = null;
     try {
       const result = await window.qishiDesktop.importData();
       if (result.ok) { prepareBackup(result.data); showNotice('文件校验通过，请核对预览后确认导入'); }
     } catch (error) { showNotice(error instanceof Error ? error.message : '导入失败：文件格式不正确'); }
+    finally { setChoosingBackup(false); }
   };
 
   const backupSchedule = async () => {
@@ -2076,7 +2082,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
         </div>
       </section>
 
-      <Dialog open={modal !== null} disablePointerDismissal={modal === 'todos'} onOpenChange={(open) => { if (!open) { if ((modal === 'course-metadata' && courseMetadataLock.current) || (modal === 'course-import' && courseImportLock.current)) return; if (modal === 'data') setPendingImport(null); setModal(null); setEditingEventId(null); setAiSchedulingTaskId(null); } }}>
+      <Dialog open={modal !== null} disablePointerDismissal={modal === 'todos'} onOpenChange={(open) => { if (!open) { if ((modal === 'course-metadata' && courseMetadataLock.current) || (modal === 'course-import' && courseImportLock.current)) return; if (modal === 'data' && (choosingBackup || importBusy)) return; if (modal === 'data') setPendingImport(null); setModal(null); setEditingEventId(null); setAiSchedulingTaskId(null); } }}>
         {shownModal === 'course-import' && window.qishiDesktop?.courseImport && <CourseScheduleImport api={window.qishiDesktop.courseImport} courses={courseEntries} busy={courseImportBusy} onPreview={previewCourseImport} onConfirm={applyCourseImport} onCancel={() => setModal(null)} requestAi={aiReady ? prompt => requestAiJson(aiConfig, prompt) : undefined} provider={importProvider} />}
         {shownModal === 'course-metadata' && <CourseMetadataEditor key={courseMetadataInitialName} courses={courseEntries} initialName={courseMetadataInitialName} busy={courseMetadataBusy} onPreview={previewCourseMetadata} onConfirm={applyBatchCourseEdit} onCancel={() => setModal(null)} />}
 {shownModal === 'batch-schedule' && <DialogContent className="qishi-dialog batch-schedule-dialog"><DialogHeader><DialogTitle>核对安排</DialogTitle><DialogDescription>可修改卡片内容，先确认信息完整的事项。</DialogDescription></DialogHeader>{proposalCards}{!batchActions.length && <p>草案已处理。</p>}</DialogContent>}
@@ -2149,11 +2155,11 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
 
         {shownModal === 'data' && <DialogContent className="qishi-dialog data-dialog">
           <DialogHeader><div className="detail-icon ai"><Download /></div><DialogTitle>导入、导出与备份</DialogTitle><DialogDescription>日程 JSON 用于旧版兼容导入；Personal OS 数据库备份包含任务、日程、假期标注及修改记录、专注会话和复盘，资料文件需单独备份。</DialogDescription></DialogHeader>
-          <div className="data-actions"><button onClick={() => void exportSchedule()}><Download /><span><b>导出兼容日程</b><small>旧版 JSON，不含假期标注、专注会话和复盘</small></span></button><button onClick={() => void importScheduleFile()}><Upload /><span><b>从文件导入</b><small>选择汐刻 JSON 文件</small></span></button><button onClick={() => void backupSchedule()}><Archive /><span><b>兼容格式备份</b><small>保存到“文档/汐刻备份”</small></span></button><button onClick={() => void backupPersonalOs()}><Download /><span><b>备份 Personal OS 数据库</b><small>包含假期修改记录、执行记录与复盘</small></span></button></div>
-          <label className="import-code">粘贴旧版日程备份 JSON<Textarea value={importText} onChange={(e) => { setImportText(e.target.value); setPendingImport(null); }} placeholder={'支持 schema 为 qishi.schedule 的备份。粘贴后先校验预览；原课程记录必须保持一致。'} /></label>
+          <div className="data-actions"><button onClick={() => void exportSchedule()}><Download /><span><b>导出兼容日程</b><small>旧版 JSON，不含假期标注、专注会话和复盘</small></span></button><button disabled={choosingBackup || importBusy} onClick={() => void importScheduleFile()}><Upload /><span><b>从文件导入</b><small>重新选择会撤销上次预览，取消选择也需重新校验</small></span></button><button onClick={() => void backupSchedule()}><Archive /><span><b>兼容格式备份</b><small>保存到“文档/汐刻备份”</small></span></button><button onClick={() => void backupPersonalOs()}><Download /><span><b>备份 Personal OS 数据库</b><small>包含假期修改记录、执行记录与复盘</small></span></button></div>
+          <label className="import-code">粘贴旧版日程备份 JSON<Textarea disabled={choosingBackup || importBusy} value={importText} onChange={(e) => { setImportText(e.target.value); setPendingImport(null); }} placeholder={'支持 schema 为 qishi.schedule 的备份。粘贴后先校验预览；原课程记录必须保持一致。'} /></label>
           {pendingImport && <section className="import-preview"><strong>导入预览</strong><p>课程 {pendingImport.courses.length} · 日程 {pendingImport.events.length} · 待办 {pendingImport.tasks.length} · 训练 {pendingImport.workouts.length} · 饮食 {pendingImport.meals.length} · 重要日 {pendingImport.milestones.length}</p><small>确认后将先自动备份当前数据，再替换上述业务记录。资料文件不会被删除；同 ID 的资料分类会采用导入内容。</small></section>}
           <div className="data-hint"><Sparkles /><span><b>让 AI 帮你安排</b><small>直接说出需求，在可编辑卡片中核对日期和时间，再确认保存。</small></span><button onClick={() => openAiWithPrompt('我想安排接下来的日程，请先了解我的需求，再生成可编辑的草案。')}>打开 AI</button></div>
-          <DialogFooter><Button variant="outline" disabled={importBusy} onClick={() => { setPendingImport(null); setModal(null); }}>关闭</Button>{pendingImport ? <Button disabled={importBusy} onClick={() => void applyBackup(pendingImport).catch((error) => showNotice(error instanceof Error ? error.message : '导入失败，原数据未修改'))}>{importBusy ? <LoaderCircle className="spin" /> : <Upload />}{importBusy ? '正在备份并导入' : '确认导入'}</Button> : <Button disabled={!importText.trim()} onClick={() => { try { prepareBackup(importText); showNotice('数据校验通过，请核对预览'); } catch (error) { showNotice(error instanceof Error ? error.message : '导入失败：请检查 JSON 格式'); } }}><Upload />校验并预览</Button>}</DialogFooter>
+          <DialogFooter><Button variant="outline" disabled={importBusy || choosingBackup} onClick={() => { setPendingImport(null); setModal(null); }}>关闭</Button>{pendingImport ? <Button disabled={importBusy || choosingBackup} onClick={() => void applyBackup(pendingImport).catch((error) => showNotice(error instanceof Error ? error.message : '导入失败，原数据未修改'))}>{importBusy ? <LoaderCircle className="spin" /> : <Upload />}{importBusy ? '正在备份并导入' : '确认导入'}</Button> : <Button disabled={choosingBackup || !importText.trim()} onClick={() => { try { prepareBackup(importText); showNotice('数据校验通过，请核对预览'); } catch (error) { showNotice(error instanceof Error ? error.message : '导入失败：请检查 JSON 格式'); } }}><Upload />校验并预览</Button>}</DialogFooter>
         </DialogContent>}
 
         {shownModal === 'context' && <DialogContent className="qishi-dialog">
