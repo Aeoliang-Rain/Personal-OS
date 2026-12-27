@@ -6,7 +6,8 @@ import type { KnowledgeSourceInfo, KnowledgeSourceStatus } from '../../contracts
 
 /** Metadata-only check. Never opens a document in another application or reads its contents. */
 export async function checkSearchSource(hash: string, file: KnowledgeFile | null, folders: KnowledgeFolder[], folderId = ''): Promise<KnowledgeSourceInfo> {
-  const locations = file?.locations.filter(item => !folderId || item.sourceFolderId === folderId) ?? [];
+  const activeFolders = new Map(folders.filter(folder => folder.enabled).map(folder => [folder.id, folder.path]));
+  const locations = file?.locations.filter(item => activeFolders.has(item.sourceFolderId) && (!folderId || item.sourceFolderId === folderId)) ?? [];
   if (!locations.length) return { fileHash: hash, status: 'not_indexed', path: null };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const inspect = async (): Promise<KnowledgeSourceInfo> => {
@@ -14,7 +15,7 @@ export async function checkSearchSource(hash: string, file: KnowledgeFile | null
     for (const item of locations.slice(0, 32)) {
       let status: KnowledgeSourceStatus = 'unavailable';
       try {
-        const root = folders.find(folder => folder.id === item.sourceFolderId)?.path;
+        const root = activeFolders.get(item.sourceFolderId);
         if (!root) continue;
         const relative = path.relative(root, item.path);
         if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) status = 'redirected';
