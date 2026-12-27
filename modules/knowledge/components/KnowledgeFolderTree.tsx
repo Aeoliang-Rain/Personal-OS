@@ -71,10 +71,15 @@ export function KnowledgeFolderTree(props: Props) {
     setExpanded((value) => ({ ...value, [key]: !open }));
   function navigate(node: ExplorerNode, nodes: ExplorerNode[]) {
     const parents: string[] = [];
-    let parent = nodes.find((item) => item.key === node.parentKey);
-    while (parent) {
+    const visited = new Set<string>([node.key]);
+    let parentKey = node.parentKey;
+    while (parentKey && !visited.has(parentKey)) {
+      const lookupKey = parentKey;
+      const parent = nodes.find((item) => item.key === lookupKey);
+      if (!parent) break;
+      visited.add(parent.key);
       parents.push(`${node.folderId}:${parent.key}`);
-      parent = nodes.find((item) => item.key === parent!.parentKey);
+      parentKey = parent.parentKey;
     }
     setExpanded((value) => ({
       ...value,
@@ -82,9 +87,19 @@ export function KnowledgeFolderTree(props: Props) {
     }));
     onNavigate(node.folderId, node.key);
   }
-  function branch(node: ExplorerNode, nodes: ExplorerNode[]): React.ReactNode {
+  function branch(
+    node: ExplorerNode,
+    nodes: ExplorerNode[],
+    ancestors: ReadonlySet<string> = new Set(),
+  ): React.ReactNode {
+    if (ancestors.has(node.key)) return null;
+    const nextAncestors = new Set(ancestors);
+    nextAncestors.add(node.key);
     const key = `${node.folderId}:${node.key}`,
-      children = nodes.filter((child) => child.parentKey === node.key),
+      children = nodes.filter(
+        (child) =>
+          child.parentKey === node.key && !nextAncestors.has(child.key),
+      ),
       open = expanded[key] ?? (!node.parentKey && node.folderId === folderId);
     const selected =
       !virtual &&
@@ -125,7 +140,9 @@ export function KnowledgeFolderTree(props: Props) {
           </button>
         </div>
         {open && children.length > 0 && (
-          <ul>{children.map((child) => branch(child, nodes))}</ul>
+          <ul>
+            {children.map((child) => branch(child, nodes, nextAncestors))}
+          </ul>
         )}
       </li>
     );
@@ -166,7 +183,9 @@ export function KnowledgeFolderTree(props: Props) {
       <ul className="knowledge-tree-roots">
         {groups.map((group) => {
           const key = `course:${group.course}`,
-            open = expanded[key] ?? false;
+            open = expanded[key] ?? false,
+            courseSelected =
+              virtual && course === group.course && !sourceKey && !category;
           return (
             <li key={key}>
               <div className="knowledge-directory-row">
@@ -181,7 +200,8 @@ export function KnowledgeFolderTree(props: Props) {
                 </button>
                 <button
                   type="button"
-                  className={`knowledge-directory-select${virtual && course === group.course && !sourceKey ? ' selected' : ''}`}
+                  className={`knowledge-directory-select${courseSelected ? ' selected' : ''}`}
+                  aria-current={courseSelected ? 'location' : undefined}
                   onClick={() => groupBrowse(group.course, null)}
                 >
                   {group.course} ({group.total})
@@ -191,7 +211,12 @@ export function KnowledgeFolderTree(props: Props) {
                 <ul>
                   {group.sources.map((source) => {
                     const sourceId = `source:${group.course}:${source.source.key}`,
-                      sourceOpen = expanded[sourceId] ?? false;
+                      sourceOpen = expanded[sourceId] ?? false,
+                      sourceSelected =
+                        virtual &&
+                        course === group.course &&
+                        sourceKey === source.source.key &&
+                        !category;
                     return (
                       <li key={sourceId}>
                         <div className="knowledge-directory-row">
@@ -206,7 +231,10 @@ export function KnowledgeFolderTree(props: Props) {
                           </button>
                           <button
                             type="button"
-                            className={`knowledge-directory-select${virtual && sourceKey === source.source.key && !category ? ' selected' : ''}`}
+                            className={`knowledge-directory-select${sourceSelected ? ' selected' : ''}`}
+                            aria-current={
+                              sourceSelected ? 'location' : undefined
+                            }
                             title={source.source.path}
                             onClick={() =>
                               groupBrowse(group.course, source.source)
@@ -220,31 +248,43 @@ export function KnowledgeFolderTree(props: Props) {
                         </div>
                         {sourceOpen && (
                           <ul>
-                            {source.categories.map((item) => (
-                              <li key={item.category}>
-                                <button
-                                  type="button"
-                                  className={`knowledge-category-tree${virtual && sourceKey === source.source.key && category === item.category ? ' selected' : ''}`}
-                                  onClick={() =>
-                                    groupBrowse(
-                                      group.course,
-                                      source.source,
-                                      item.category,
-                                    )
-                                  }
-                                >
-                                  <KnowledgeCategoryIcon
-                                    category={item.category as DocumentCategory}
-                                  />
-                                  {
-                                    DOCUMENT_CATEGORY_LABELS[
-                                      item.category as DocumentCategory
-                                    ]
-                                  }{' '}
-                                  ({item.count})
-                                </button>
-                              </li>
-                            ))}
+                            {source.categories.map((item) => {
+                              const categorySelected =
+                                virtual &&
+                                course === group.course &&
+                                sourceKey === source.source.key &&
+                                category === item.category;
+                              return (
+                                <li key={item.category}>
+                                  <button
+                                    type="button"
+                                    className={`knowledge-category-tree${categorySelected ? ' selected' : ''}`}
+                                    aria-current={
+                                      categorySelected ? 'location' : undefined
+                                    }
+                                    onClick={() =>
+                                      groupBrowse(
+                                        group.course,
+                                        source.source,
+                                        item.category,
+                                      )
+                                    }
+                                  >
+                                    <KnowledgeCategoryIcon
+                                      category={
+                                        item.category as DocumentCategory
+                                      }
+                                    />
+                                    {
+                                      DOCUMENT_CATEGORY_LABELS[
+                                        item.category as DocumentCategory
+                                      ]
+                                    }{' '}
+                                    ({item.count})
+                                  </button>
+                                </li>
+                              );
+                            })}
                           </ul>
                         )}
                       </li>

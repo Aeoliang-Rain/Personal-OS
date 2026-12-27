@@ -52,7 +52,7 @@ export function KnowledgeDocumentProfile({ file, api, courses, busy, configured,
         await api.setProfileOverride(file.hash, { category: category || view?.override?.category || null, courseName: course ?? view?.override?.courseName ?? null });
         setCategory(''); setCourse(null); return '已保存资料修正，扫描和 AI 分析不会覆盖。';
       })}>保存资料修正</Button>
-      {view?.override && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => { await api.clearProfileOverride(file.hash); return '已清除本阶段的人工修正。'; })}>清除资料修正</Button>}
+      {view?.override && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => { await api.clearProfileOverride(file.hash); setCategory(''); setCourse(null); return '已清除本阶段的人工修正。'; })}>清除资料修正</Button>}
     </div>
   </section>;
 }
