@@ -1,0 +1,36 @@
+sequenceDiagram
+    participant U as ExamSprintPage / ExamSprintCard
+    participant S as examSprintStore
+    participant C as scheduler (纯函数)
+    participant L as localStorage (qishi-standalone-exam-sprint-v1)
+    participant T as 其他标签页 / AI 对话草稿
+    U->>S: useSyncExternalStore 订阅并读取快照
+    S->>L: 初始化读取原始 JSON
+    alt JSON 损坏或 Schema 校验失败
+        S-->>U: status = corrupt, hasCorruptRawBackup = true（保留原值不覆盖）
+        U->>S: parseExamSprintImport 校验后 applyImport 或二次确认后 resetAll
+        S->>L: 写入合法快照或移除损坏键
+        S-->>U: 恢复 status = ready 并通知订阅方
+    else 读取有效快照
+        S-->>U: status = ready, exams
+        U->>S: addChapter(examId, title, difficulty, startDate)
+        S->>C: buildChapterCheckpoints(startDate, examDate, difficulty)
+        C-->>S: 严格落在 [startDate, examDate - 1] 的去重节点列表
+        S->>S: validateExamSprintPayload 检查数量与日期约束
+        S->>L: setItem 持久化 JSON
+        alt 配额不足或权限受限
+            L-->>S: QuotaExceededError / SecurityError
+            S-->>U: 保留上次有效数据，返回 ok = false 与错误状态
+        else 写入成功
+            S-->>U: 通知订阅方刷新页面与 Dashboard 卡片
+            L-->>T: storage 事件触发跨标签 reload
+        end
+        U->>S: advanceChapter(examId, chapterId, todayIso)
+        S->>C: advanceChapterReview(chapter, todayIso)
+        C-->>S: 新章节快照（completedStage + 1 与 history 追加）
+        S->>L: setItem 持久化
+        S-->>U: 展示一键撤销条（可触发 undoChapter）
+        T->>S: context.readSummary()
+        S->>C: formatExamSprintSummary(exams, getBeijingTodayIso())
+        C-->>T: 填入可编辑对话草稿（由用户决定发送）
+    end
