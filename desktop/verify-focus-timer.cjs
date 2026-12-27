@@ -432,7 +432,7 @@ test('double-clicking Start sends only one start IPC and exposes busy disabled s
 
       const tree = harness.FocusTimerDialog(harness.current);
       const interactiveButtons = collectNodes(tree, (node) => node.type === 'button' || (typeof node.type === 'function' && node.props?.onClick));
-      assert.equal(interactiveButtons.length, 5, 'dialog has 3 preset buttons + Reset + Start/Pause');
+      assert.equal(interactiveButtons.length, 6, 'dialog has Enter Short Break + 3 preset buttons + Reset + Start/Pause');
       for (const btn of interactiveButtons) {
         assert.equal(btn.props.disabled, true, 'all timer controls must be disabled while busy');
       }
@@ -780,13 +780,85 @@ test('browser mode without desktop supports start, tick, pause, resume, completi
 
     assert.equal(harness.current.pomodoroRunning, false);
     assert.equal(harness.current.pomodoroSeconds, 0);
-    assert.equal(notices.at(-1), '本轮专注完成，起来活动一下吧');
+    assert.equal(harness.current.completedRounds, 1);
+    assert.equal(harness.current.pendingBreak, 'short_break');
+    assert.equal(notices.at(-1), '第 1 轮专注完成，建议短休 5 分钟');
 
     await harness.current.choosePomodoroMinutes(45);
     assert.equal(harness.current.pomodoroMinutes, 45);
     assert.equal(harness.current.pomodoroSeconds, 45 * 60);
+    assert.equal(harness.current.pendingBreak, null);
+    assert.equal(harness.current.completedRounds, 1);
   } finally {
     harness.unmount();
   }
 });
+
+test('failed finish rolls back round state until retry via startBreak commits finish and enters break without extra IPC', async () => {
+  await withTempStore(async (store) => {
+    const harness = createFocusTimerHarness();
+    const notices = [];
+    const commands = [];
+    let nowMs = 0;
+    let remainingFinishFailures = 2;
+
+    const desktop = {
+      recordActivity: async (command) => {
+        commands.push(command);
+        if (command.type === 'finish' && remainingFinishFailures > 0) {
+          remainingFinishFailures -= 1;
+          throw new Error('SQLITE_BUSY: database is locked');
+        }
+        return store.recordSession(command, new Date(Date.UTC(2026, 8, 24, 2, 0, 0) + nowMs));
+      },
+      notify: async () => ({ ok: true }),
+    };
+
+    try {
+      harness.mount(({ useFocusTimer }) => useFocusTimer(desktop, undefined, (msg) => notices.push(msg), () => nowMs));
+
+      await harness.current.togglePomodoro();
+      const firstSessionId = store.listModels().activitySessions[0].id;
+      nowMs += 25 * 60 * 1000;
+      harness.tickIntervals();
+      harness.flushTimeouts();
+      await flushMicrotasks();
+
+      // First finish fails: cycle rolls back so round is not falsely credited, pendingFinish stays true.
+      assert.equal(harness.current.pendingFinish, true);
+      assert.equal(harness.current.completedRounds, 0);
+      assert.equal(harness.current.pendingBreak, null);
+      assert.equal(harness.current.phase, 'focus');
+
+      // Second finish attempt via startBreak also fails: must abort break transition and retain handle.
+      const aborted = await harness.current.startBreak('short_break');
+      assert.equal(aborted, false);
+      assert.equal(harness.current.pendingFinish, true);
+      assert.equal(harness.current.phase, 'focus');
+      assert.equal(harness.current.completedRounds, 0);
+
+      // Third finish attempt via startBreak succeeds: credits round 1, commits SQLite session, enters short_break.
+      const startedBreak = await harness.current.startBreak('short_break');
+      assert.equal(startedBreak, true);
+      assert.equal(harness.current.pendingFinish, false);
+      assert.equal(harness.current.phase, 'short_break');
+      assert.equal(harness.current.completedRounds, 1);
+      assert.equal(harness.current.pomodoroRunning, true);
+      assert.equal(store.listModels().activitySessions.find((item) => item.id === firstSessionId).status, 'completed');
+      assert.deepEqual(commands.map((cmd) => cmd.type), ['start', 'finish', 'finish', 'finish']);
+
+      // Break countdown completion makes zero additional recordActivity calls.
+      nowMs += 5 * 60 * 1000;
+      harness.tickIntervals();
+      harness.flushTimeouts();
+      await flushMicrotasks();
+      assert.equal(harness.current.phase, 'focus');
+      assert.equal(harness.current.pomodoroRunning, false);
+      assert.deepEqual(commands.map((cmd) => cmd.type), ['start', 'finish', 'finish', 'finish']);
+    } finally {
+      harness.unmount();
+    }
+  });
+});
+
 
