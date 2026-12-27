@@ -354,3 +354,14 @@ test('card edits remain part of the same dialogue; duration follow-up uses the v
   const editExpired = reflectPlanningDraft(expired, [{ ...first.input.actions[0], startTime: '' }]);
   assert.equal(reflectPlanningDraft(editExpired, first.input.actions).draft.status, 'invalid', 'card repair cannot revive expired evidence');
 });
+
+test('compound durations like 1小时30分钟 work in planning dialogue while conflicting durations still clarify', async () => {
+  const compound = proposal(await runPlanningAgent('帮我安排明天晚上光电子作业，1小时30分钟', options()));
+  assert.equal(compound.dialogue.durationMinutes, 90);
+  assert.equal(compound.input.actions[0].date, tomorrow);
+  assert.equal(compound.input.actions[0].startTime, '18:00');
+  assert.equal(compound.input.actions[0].endTime, '19:30');
+  const ambiguous = await runPlanningAgent('帮我安排明天晚上光电子作业，1小时或者30分钟', options());
+  assert.equal(ambiguous.status, 'clarification');
+  assert.match(ambiguous.reply, /多个预计时长/);
+});
