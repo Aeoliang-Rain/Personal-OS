@@ -1,0 +1,41 @@
+sequenceDiagram
+    actor U as 用户
+    participant P as GpaPlannerPage
+    participant S as gpaStore (createGpaStore)
+    participant D as domain 校验与计算
+    participant L as localStorage (qishi-standalone-gpa-v1)
+    participant C as GpaDashboardCard / 其他标签页
+
+    U->>P: 编辑课程、切换算法或确认导入/重置
+    P->>S: addCourse / updateCourse / setScale / importSnapshot / resetAll
+    S->>S: ensureInitialized 检查当前存储状态
+    alt 当前状态为 corrupted 且非显式导入或重置
+        S-->>P: ok = false，拒绝覆写并提示先恢复或重置
+    else 允许校验与写入
+        S->>D: validateCourseInput / validateGpaSnapshot
+        alt 校验失败或超出 500 门上限
+            D-->>S: ok = false + error
+            S-->>P: ok = false，保留当前状态与表单提示
+        else 校验通过
+            D-->>S: 规范化 GpaPlannerSnapshot
+            alt 缺少 localStorage 或遭遇 SecurityError
+                S->>S: 降级为 memory-only 并更新内存快照
+                S-->>C: notify 触发本地订阅刷新
+                S-->>P: ok = true (persistent = false)
+            else 写入 localStorage
+                S->>L: setItem(qishi-standalone-gpa-v1, JSON)
+                alt 抛出 QuotaExceededError
+                    L-->>S: 写入失败
+                    S->>S: 保留原快照，状态置为 write-error
+                    S-->>C: notify 同步错误态
+                    S-->>P: ok = false + 空间不足提示
+                else 写入成功
+                    L-->>S: 持久化完成
+                    S->>S: 状态置为 ready
+                    S-->>C: notify 本地组件 & 浏览器触发跨标签 storage 事件
+                    C->>S: handleStorageEvent -> readFromStorage
+                    S-->>P: ok = true + 新状态
+                end
+            end
+        end
+    end
