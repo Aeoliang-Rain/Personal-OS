@@ -15,9 +15,10 @@ import { knowledge } from '../modules/knowledge/manifest';
 import { fitness } from '../modules/fitness/manifest';
 
 import { nutrition } from '../modules/nutrition/manifest';
+import { examSprint } from '../modules/exam-sprint/manifest';
 
 // Add self-contained modules here once for navigation, dashboard, preview and local AI context.
-export const standaloneModules: readonly StandaloneModule[] = [];
+export const standaloneModules: readonly StandaloneModule[] = [examSprint];
 
 export const rendererModules = { personalTools, character, calendar, tasks, knowledge, fitness, nutrition, assistant, preferences, suggestions, focusReview } as const;
 
