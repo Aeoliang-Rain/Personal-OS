@@ -11,16 +11,18 @@ class FocusReviewStore {
       const session = command.sessionId && this.db.prepare('SELECT * FROM activity_sessions WHERE id=?').get(command.sessionId);
       if (command.type === 'start') {
         const id = command.id || crypto.randomUUID();
-        if (this.db.prepare('SELECT id FROM activity_sessions WHERE id=?').get(id)) return { id, status: 'running' };
+        const existing = this.db.prepare('SELECT id, status, active_seconds, started_at, ended_at FROM activity_sessions WHERE id=?').get(id);
+        if (existing) return { id: existing.id, status: existing.status, activeSeconds: existing.active_seconds, startedAt: existing.started_at, endedAt: existing.ended_at };
         if (this.db.prepare("SELECT id FROM activity_sessions WHERE status='running'").get()) throw new Error('已有正在进行的专注');
         const taskId = command.taskId && this.facts.hasTask(command.taskId) ? command.taskId : null;
         const blockId = command.blockId && this.facts.hasBlock(command.blockId) ? command.blockId : null;
         this.db.prepare('INSERT INTO activity_sessions(id,task_id,block_id,status,started_at,active_seconds,source,created_at) VALUES (?,?,?,?,?,?,?,?)').run(id, taskId, blockId, 'running', now, 0, command.source || 'timer', now);
         this.db.prepare('INSERT INTO activity_segments(id,session_id,started_at) VALUES (?,?,?)').run(crypto.randomUUID(), id, now);
-        return { id, status: 'running', activeSeconds: 0 };
+        return { id, status: 'running', activeSeconds: 0, startedAt: now, endedAt: null };
       }
       if (!session) throw new Error('专注会话不存在');
       if (command.type === 'resume' && session.status === 'paused') {
+        if (this.db.prepare("SELECT id FROM activity_sessions WHERE status='running' AND id<>?").get(session.id)) throw new Error('已有正在进行的专注');
         this.db.prepare("UPDATE activity_sessions SET status='running' WHERE id=?").run(session.id);
         this.db.prepare('INSERT INTO activity_segments(id,session_id,started_at) VALUES (?,?,?)').run(crypto.randomUUID(), session.id, now);
       } else if (['pause', 'finish', 'cancel'].includes(command.type) && ['running', 'paused'].includes(session.status)) {
@@ -66,7 +68,7 @@ class FocusReviewStore {
           focusSeconds += Math.max(0, Math.floor((Math.min(end, Date.parse(segment.ended_at)) - Math.max(start, Date.parse(segment.started_at))) / 1000));
         }
       }
-      return { date: localDate, scheduledBlocks: planned.length, completedBlocks: blocks.filter((item) => plannedIds.has(item.id) && item.completed && !item.isRest).length, addedBlocks: blocks.filter((item) => !plannedIds.has(item.id)).length, planSource: snapshot ? 'snapshot' : 'reconstructed', capturedAt: snapshot?.captured_at ?? null, confirmedTasks: this.facts.completedTasks(localDate), focusSeconds, missingExecutionData: blocks.filter((item) => item.completed && !sessions.some((session) => session.block_id === item.id)).length };
+      return { date: localDate, scheduledBlocks: planned.length, completedBlocks: blocks.filter((item) => plannedIds.has(item.id) && item.completed && !item.isRest).length, addedBlocks: blocks.filter((item) => !plannedIds.has(item.id)).length, planSource: snapshot ? 'snapshot' : 'reconstructed', capturedAt: snapshot?.captured_at ?? null, confirmedTasks: this.facts.completedTasks(localDate), focusSeconds, missingExecutionData: blocks.filter((item) => item.completed && !item.isRest && !sessions.some((session) => session.block_id === item.id)).length };
   }
 
   reviewDay(localDate, narrative = '') {
