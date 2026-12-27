@@ -10,8 +10,24 @@ export const holidayPeriods = [
   { name: '国庆节', start: '2026-10-01', end: '2026-10-07' },
 ];
 const workdays = ['2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10'];
+const ISO_DATE_2026 = /^2026-(\d{2})-(\d{2})$/;
+
+function isValid2026Date(date: string): boolean {
+  if (typeof date !== 'string') return false;
+  const match = ISO_DATE_2026.exec(date);
+  if (!match) return false;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const parsed = new Date(Date.UTC(2026, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === 2026 &&
+    parsed.getUTCMonth() + 1 === month &&
+    parsed.getUTCDate() === day
+  );
+}
+
 export function holidayForDate(date: string) {
-  if (!date.startsWith('2026-')) return null;
+  if (!isValid2026Date(date)) return null;
   if (workdays.includes(date)) return { name: '调休上班', work: true };
   const holiday = holidayPeriods.find((item) => date >= item.start && date <= item.end);
   return holiday ? { name: holiday.name, work: false } : null;
