@@ -1,0 +1,115 @@
+@startuml
+title 学习预算簿（study-budget）领域与存储结构
+
+skinparam classAttributeIconSize 0
+
+enum BudgetCategory {
+  餐饮
+  教材与学习
+  考试与报名
+  交通出行
+  日用生活
+  其他
+}
+
+enum BudgetStatus {
+  safe
+  watch
+  over
+  unbudgeted
+}
+
+class StudyBudgetSnapshot {
+  +version: 1
+  +monthlyPlans: Record<string, MonthlyBudgetPlan>
+  +expenses: readonly ExpenseEntry[]
+  +templates: readonly RecurringTemplate[]
+}
+
+class MonthlyBudgetPlan {
+  +month: string (YYYY-MM)
+  +totalBudgetCents: number
+  +categoryBudgets: Record<BudgetCategory, number>
+}
+
+class ExpenseEntry {
+  +id: string
+  +date: string (YYYY-MM-DD)
+  +category: BudgetCategory
+  +amountCents: number
+  +title: string
+  +note: string
+  +templateId?: string
+}
+
+class RecurringTemplate {
+  +id: string
+  +title: string
+  +category: BudgetCategory
+  +amountCents: number
+  +dayOfMonth: number (1..31)
+  +note: string
+}
+
+class MonthlyBudgetSummary {
+  +month: string
+  +monthPhase: 'past' | 'current' | 'future'
+  +daysInMonth: number
+  +elapsedDays: number
+  +remainingDays: number
+  +totalBudgetCents: number
+  +totalSpentCents: number
+  +remainingBudgetCents: number
+  +dailySafeSpendCents: number
+  +dailyAverageSpentCents: number
+  +projectedMonthEndCents: number
+  +overallStatus: BudgetStatus
+  +hasOverspendAlert: boolean
+}
+
+class CategoryBudgetSummary {
+  +category: BudgetCategory
+  +budgetCents: number
+  +spentCents: number
+  +remainingCents: number
+  +overspentCents: number
+  +utilizationPercent: number
+  +progressPercent: number
+  +status: BudgetStatus
+}
+
+class StudyBudgetStoreState {
+  +status: 'ready' | 'corrupt'
+  +snapshot: StudyBudgetSnapshot
+  +rawBackup: string | null
+  +corruptReason: string | null
+  +persistent: boolean
+  +storageNotice: string | null
+}
+
+class StudyBudgetStore {
+  +storageKey: 'qishi-standalone-study-budget-v1'
+  +getState(): StudyBudgetStoreState
+  +subscribe(listener): () => void
+  +saveMonthBudget(month, totalCents, categories)
+  +addExpense(input)
+  +updateExpense(id, input)
+  +deleteExpense(id)
+  +applyTemplate(templateId, month, overrideDate?)
+  +importSnapshot(input)
+  +resetAll()
+  +readAiSummary(month?, todayIso?): string
+}
+
+StudyBudgetSnapshot *-- "0..120" MonthlyBudgetPlan
+StudyBudgetSnapshot *-- "0..1000" ExpenseEntry
+StudyBudgetSnapshot *-- "0..50" RecurringTemplate
+ExpenseEntry ..> RecurringTemplate : templateId (optional)
+MonthlyBudgetSummary *-- "6" CategoryBudgetSummary
+CategoryBudgetSummary --> BudgetCategory
+CategoryBudgetSummary --> BudgetStatus
+StudyBudgetStore --> StudyBudgetStoreState
+StudyBudgetStoreState *-- StudyBudgetSnapshot
+StudyBudgetStore ..> MonthlyBudgetSummary : summarizeMonthlyBudget()
+
+@enduml

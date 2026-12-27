@@ -51,6 +51,7 @@ flowchart TB
 | [每日习惯](habit-tracker/README.md) | 独立扩展模块：每日打卡、连续统计、28日热力图与本地存储恢复 | [流程](habit-tracker/flow.mmd) | [结构](habit-tracker/domain.puml) |
 | [课程保分](course-grades/README.md) | 单课考核占比、保底/上限、目标阶梯与独立本地存储 | [流程](course-grades/flow.mmd) | [结构](course-grades/domain.puml) |
 | [阅读进度](reading-log/README.md) | 独立模块：文献进度、节奏速率、隔离存储与摘要 | [流程](reading-log/flow.mmd) | [结构](reading-log/domain.puml) |
+| [学习预算](study-budget/README.md) | 独立扩展模块：月度生活费与学习支出预算包、整数分记账与消耗预测 | [流程](study-budget/flow.mmd) | [结构](study-budget/domain.puml) |
 
 ## 宿主与基础设施
 
