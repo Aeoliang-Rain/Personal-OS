@@ -68,6 +68,34 @@ assert.throws(() => coach.parseTrainingLog('{"exercise":"深蹲","sets":[{"weigh
 assert.throws(() => coach.parseTrainingLog('null'));
 assert.throws(() => coach.parseRecommendation('{}', input));
 assert(coach.validateWorkoutPlacement({ ...high, startTime: '09:30' }, blocks, now));
+const windowsOf = (...args) => structuredClone(h.availableWindows(...args));
+const eveningImplicit = { id: 'eve-imp', title: '晚间自习', date, startTime: '20:00', endTime: '00:00' };
+const eveningExplicit = { ...eveningImplicit, id: 'eve-exp', endDate: '2026-09-10' };
+for (const evening of [eveningImplicit, eveningExplicit]) {
+  assert.deepEqual(windowsOf(date, [evening], now), [{ date, startTime: '08:05', endTime: '19:50', minutes: 705 }]);
+  assert.deepEqual(windowsOf('2026-09-10', [evening], now), [{ date: '2026-09-10', startTime: '07:00', endTime: '22:00', minutes: 900 }]);
+  assert(coach.validateWorkoutPlacement({ ...high, startTime: '20:30' }, [evening], now));
+  assert.equal(coach.validateWorkoutPlacement({ ...high, startTime: '19:00' }, [evening], now), '');
+}
+const overnight = { id: 'night', title: '跨夜值守', date, endDate: '2026-09-10', startTime: '21:00', endTime: '02:00' };
+assert.deepEqual(windowsOf(date, [overnight], now), [{ date, startTime: '08:05', endTime: '20:50', minutes: 765 }]);
+assert.deepEqual(windowsOf('2026-09-10', [overnight], now), [{ date: '2026-09-10', startTime: '07:00', endTime: '22:00', minutes: 900 }]);
+const overnightMorning = { id: 'night-am', title: '红眼行程', date, endDate: '2026-09-10', startTime: '21:00', endTime: '08:30' };
+assert.deepEqual(windowsOf(date, [overnightMorning], now), [{ date, startTime: '08:05', endTime: '20:50', minutes: 765 }]);
+assert.deepEqual(windowsOf('2026-09-10', [overnightMorning], now), [{ date: '2026-09-10', startTime: '08:40', endTime: '22:00', minutes: 800 }]);
+const travel = { id: 'trip', title: '三日出差', date: '2026-09-08', endDate: '2026-09-10', startTime: '18:00', endTime: '12:00' };
+const travelStartNow = new Date('2026-09-08T08:00:00+08:00');
+assert.deepEqual(windowsOf('2026-09-08', [travel], travelStartNow), [{ date: '2026-09-08', startTime: '08:05', endTime: '17:50', minutes: 585 }]);
+assert.deepEqual(windowsOf(date, [travel], now), []);
+assert.deepEqual(windowsOf('2026-09-10', [travel], now), [{ date: '2026-09-10', startTime: '12:10', endTime: '22:00', minutes: 590 }]);
+const fullDaySegment = { id: 'seg', title: '全天片段', date, endDate: '2026-09-10', startTime: '00:00', endTime: '00:00' };
+assert.deepEqual(windowsOf(date, [fullDaySegment], now), []);
+assert.deepEqual(windowsOf('2026-09-10', [fullDaySegment], now), [{ date: '2026-09-10', startTime: '07:00', endTime: '22:00', minutes: 900 }]);
+assert(coach.validateWorkoutPlacement({ ...high, date, startTime: '10:00' }, [travel], now));
+assert(coach.validateWorkoutPlacement({ ...high, date: '2026-09-10', startTime: '10:00' }, [travel], now));
+assert.equal(coach.validateWorkoutPlacement({ ...high, date: '2026-09-10', startTime: '14:00' }, [travel], now), '');
+assert.equal(coach.fallbackTraining({ ...input, blocks: [travel] }).shouldTrain, false);
+assert.equal(coach.fallbackTraining({ ...input, blocks: [eveningImplicit], health: { ...health, preferences: { ...health.preferences, preferredTime: '20:30' } } }).startTime, '19:05');
 (async () => {
   const aiInput = { ...input, health: { ...health, preferences: { ...health.preferences, shareHealth: true } } };
   const fail = await coach.recommendTraining(aiInput, async () => '{broken');
@@ -83,6 +111,9 @@ assert(coach.validateWorkoutPlacement({ ...high, startTime: '09:30' }, blocks, n
   assert.equal(validAi.source, 'AI'); assert.equal(validAi.exercises[0].targetWeight, 0);
   assert(!capturedPrompt.includes('PRIVATE COMPANY MEETING'));
   assert.throws(() => coach.parseRecommendation(JSON.stringify({ ...aiPlan, startTime: '10:00' }), aiInput));
+  const blockedAi = await coach.recommendTraining({ ...aiInput, blocks: [eveningExplicit] }, async () => JSON.stringify({ ...aiPlan, startTime: '20:30' }));
+  assert.equal(blockedAi.source, '本地');
+  assert.throws(() => coach.parseRecommendation(JSON.stringify({ ...aiPlan, startTime: '10:00' }), { ...aiInput, blocks: [travel] }));
   const log = await coach.interpretTrainingLog('卧推60kg 3×8', async () => 'null');
   assert.equal(log.entries[0].sets.length, 3);
   const summary = h.dailyHealth(date, base, [{ ...base, date }], [high], health, profile, now);

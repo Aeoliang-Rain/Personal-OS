@@ -494,17 +494,25 @@ export function availableWindows(
   );
   const end = toMinutes(HEALTH_RULES.training.dayEnd);
   const occupied = blocks
-    .filter(
-      (item) => item.date === date && !item.completed && item.id !== excludeId,
-    )
-    .map((item) => ({
-      start: Math.max(
-        0,
-        toMinutes(item.startTime) - HEALTH_RULES.training.buffer,
-      ),
-      end: toMinutes(item.endTime) + HEALTH_RULES.training.buffer,
-    }))
-    .filter((item) => Number.isFinite(item.start + item.end))
+    .flatMap((item) => {
+      if (item.completed || item.id === excludeId || !validDate(item.date))
+        return [];
+      const endDate =
+        item.endDate ||
+        (item.endTime === '00:00' && item.startTime !== '00:00'
+          ? shiftDate(item.date, 1)
+          : item.date);
+      if (!validDate(endDate) || item.date > date || date > endDate) return [];
+      const rawStart = item.date < date ? 0 : toMinutes(item.startTime);
+      const rawEnd = endDate > date ? 1440 : toMinutes(item.endTime);
+      if (!Number.isFinite(rawStart + rawEnd) || rawEnd <= rawStart) return [];
+      return [
+        {
+          start: Math.max(0, rawStart - HEALTH_RULES.training.buffer),
+          end: Math.min(1440, rawEnd + HEALTH_RULES.training.buffer),
+        },
+      ];
+    })
     .sort((a, b) => a.start - b.start);
   const windows: FreeWindow[] = [];
   for (const item of [...occupied, { start: end, end }]) {
