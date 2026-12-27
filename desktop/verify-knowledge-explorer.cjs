@@ -172,4 +172,30 @@ void (async () => {
       assert.equal(next.source.name, path.basename(expectedDir), `${query} (${courseName})`);
     }
   }));
+  void test('browseExplorer falls back to target folder root when directoryKey belongs to another folder or is invalid', () => fixture(async ctx => {
+    ctx.write('SubA/a.txt', 'from folder A');
+    await ctx.scan();
+    const folderA = ctx.folder;
+    const sourceB = path.join(path.dirname(ctx.source), '第二资料库');
+    fs.mkdirSync(path.join(sourceB, 'SubB'), { recursive: true });
+    fs.writeFileSync(path.join(sourceB, 'b-root.txt'), 'root of B');
+    fs.writeFileSync(path.join(sourceB, 'SubB', 'b-nested.txt'), 'nested in B');
+    const folderB = await ctx.manager.addFolder(sourceB);
+    await ctx.manager.scanFolder(folderB.id);
+    const subA = ctx.manager.listExplorerDirectories(folderA.id).find(node => node.name === 'SubA');
+    const subB = ctx.manager.listExplorerDirectories(folderB.id).find(node => node.name === 'SubB');
+    assert(subA && subB);
+    assert.deepEqual(ctx.manager.browseExplorer({ folderId: folderA.id, directoryKey: subA.key }).entries.map(node => node.name), ['a.txt']);
+    assert.deepEqual(ctx.manager.browseExplorer({ folderId: folderB.id, directoryKey: subB.key }).entries.map(node => node.name), ['b-nested.txt']);
+    const foreign = ctx.manager.browseExplorer({ folderId: folderB.id, directoryKey: subA.key });
+    assert.equal(foreign.total, 2);
+    assert.deepEqual(foreign.entries.map(node => node.name), ['SubB', 'b-root.txt']);
+    const stale = ctx.manager.browseExplorer({ folderId: folderB.id, directoryKey: 'nonexistent/sub' });
+    assert.equal(stale.total, 2);
+    assert.deepEqual(stale.entries.map(node => node.name), ['SubB', 'b-root.txt']);
+    const rootFile = foreign.entries.find(node => node.name === 'b-root.txt');
+    const fileKeyBrowse = ctx.manager.browseExplorer({ folderId: folderB.id, directoryKey: rootFile.key });
+    assert.equal(fileKeyBrowse.total, 2);
+    assert.deepEqual(fileKeyBrowse.entries.map(node => node.name), ['SubB', 'b-root.txt']);
+  }));
 })().catch(error=>{console.error(error);process.exitCode=1;});

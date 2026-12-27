@@ -44,6 +44,46 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : '资料库操作失败，请重试';
 }
 
+type FolderViewState = {
+  folderId: string;
+  directoryKey: string;
+  directories: ExplorerNode[];
+  offset: number;
+  storedResult: ExplorerResult | null;
+  virtual: boolean;
+  sourceKey: string;
+  course: string;
+  category: string;
+  query: string;
+  selectedFolderId: string;
+  selectedKey: string;
+  selected: KnowledgeFile | null;
+  reviewEntry: ExplorerFile | null;
+  detailError: string;
+  detailLoading: boolean;
+};
+
+function emptyFolderView(folderId = ''): FolderViewState {
+  return {
+    folderId,
+    directoryKey: '',
+    directories: [],
+    offset: 0,
+    storedResult: null,
+    virtual: false,
+    sourceKey: '',
+    course: '',
+    category: '',
+    query: '',
+    selectedFolderId: '',
+    selectedKey: '',
+    selected: null,
+    reviewEntry: null,
+    detailError: '',
+    detailLoading: false,
+  };
+}
+
 export function KnowledgeExplorer({
   api,
   taskActions,
@@ -52,27 +92,30 @@ export function KnowledgeExplorer({
   taskActions?: AssignmentTaskActions;
 }) {
   const [folders, setFolders] = useState<KnowledgeFolder[]>([]),
-    [directories, setDirectories] = useState<ExplorerNode[]>([]),
     [courses, setCourses] = useState<KnowledgeCourse[]>([]);
-  const [folderId, setFolderId] = useState(''),
-    [directoryKey, setDirectoryKey] = useState('');
-  const [virtual, setVirtual] = useState(false),
-    [sourceKey, setSourceKey] = useState(''),
-    [reviewOpen, setReviewOpen] = useState(false),
-    [reviewEntry, setReviewEntry] = useState<ExplorerFile | null>(null),
-    [selectedFolderId, setSelectedFolderId] = useState('');
-  const [query, setQuery] = useState(''),
-    [category, setCategory] = useState(''),
-    [course, setCourse] = useState('');
+  const [view, setView] = useState<FolderViewState>(() => emptyFolderView());
+  const {
+    folderId,
+    directoryKey,
+    directories,
+    offset,
+    storedResult,
+    virtual,
+    sourceKey,
+    course,
+    category,
+    query,
+    selectedFolderId,
+    selectedKey,
+    selected,
+    reviewEntry,
+    detailError,
+    detailLoading,
+  } = view;
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [sort, setSort] = useState<ExplorerQuery['sort']>('name'),
-    [direction, setDirection] = useState<'asc' | 'desc'>('asc'),
-    [offset, setOffset] = useState(0);
-  const [storedResult, setResult] = useState<ExplorerResult | null>(null),
-    [selected, setSelected] = useState<KnowledgeFile | null>(null),
-    [selectedKey, setSelectedKey] = useState('');
-  const [detailRequest, setDetailRequest] = useState(0),
-    [detailLoading, setDetailLoading] = useState(false),
-    [detailError, setDetailError] = useState('');
+    [direction, setDirection] = useState<'asc' | 'desc'>('asc');
+  const [detailRequest, setDetailRequest] = useState(0);
   const detailRef = useRef<HTMLElement>(null),
     errorRef = useRef<HTMLParagraphElement>(null);
   const [revision, setRevision] = useState(0),
@@ -103,11 +146,25 @@ export function KnowledgeExplorer({
         if (active) {
           setFolders(next);
           setCourses(catalog);
-          setFolderId((value) =>
-            next.some((folder) => folder.id === value)
-              ? value
-              : (next[0]?.id ?? ''),
-          );
+          setView((value) => {
+            if (value.folderId && next.some((item) => item.id === value.folderId))
+              return value;
+            const fallbackId = next[0]?.id ?? '';
+            if (
+              !value.folderId &&
+              !fallbackId &&
+              !value.directoryKey &&
+              !value.directories.length &&
+              !value.offset &&
+              !value.storedResult &&
+              !value.selectedKey &&
+              !value.selected &&
+              !value.reviewEntry &&
+              !value.detailLoading
+            )
+              return value;
+            return emptyFolderView(fallbackId);
+          });
         }
       })
       .catch((cause) => active && setError(errorText(cause)));
@@ -137,9 +194,13 @@ export function KnowledgeExplorer({
       ])
         .then(([nodes, next]) => {
           if (active) {
-            setDirectories(nodes);
-            setResult(next);
-            if (offset && offset >= next.total) setOffset(0);
+            setView((value) => ({
+              ...value,
+              directories: nodes,
+              storedResult: next,
+              offset:
+                value.offset && value.offset >= next.total ? 0 : value.offset,
+            }));
           }
         })
         .catch((cause) => active && setError(errorText(cause)))
@@ -148,6 +209,7 @@ export function KnowledgeExplorer({
     return () => {
       active = false;
       clearTimeout(timer);
+      setLoading(false);
     };
   }, [
     api,
@@ -170,19 +232,29 @@ export function KnowledgeExplorer({
       .getExplorerFile(selectedFolderId || folderId, selectedKey)
       .then((file) => {
         if (!active) return;
-        setSelected(file);
-        setDetailError(
-          file ? '' : '文件详情已不存在或索引不可用，请刷新资料库后重试。',
-        );
+        setView((value) => ({
+          ...value,
+          selected: file,
+          detailError: file
+            ? ''
+            : '文件详情已不存在或索引不可用，请刷新资料库后重试。',
+        }));
       })
       .catch((cause) => {
         if (active) {
-          setSelected(null);
-          setDetailError(errorText(cause));
+          setView((value) => ({
+            ...value,
+            selected: null,
+            detailError: errorText(cause),
+          }));
         }
       })
       .finally(() => {
-        if (active) setDetailLoading(false);
+        if (active) {
+          setView((value) =>
+            value.detailLoading ? { ...value, detailLoading: false } : value,
+          );
+        }
       });
     return () => {
       active = false;
@@ -216,37 +288,60 @@ export function KnowledgeExplorer({
       setRevision((value) => value + 1);
     }
   }
-  function navigate(id: string, key = '') {
-    setVirtual(false);
-    setSourceKey('');
-    setFolderId(id);
-    setDirectoryKey(key);
-    setCourse('');
-    setCategory('');
-    setQuery('');
-    setOffset(0);
-    setSelected(null);
-    setSelectedKey('');
-    setReviewEntry(null);
+  function closeDetails() {
+    setView((value) => ({
+      ...value,
+      selectedKey: '',
+      selectedFolderId: '',
+      selected: null,
+      reviewEntry: null,
+      detailError: '',
+      detailLoading: false,
+    }));
   }
-  function openDetails(entry: Pick<ExplorerFile, 'key' | 'folderId'>) {
-    if (entry.key !== selectedKey || entry.folderId !== selectedFolderId)
-      setSelected(null);
-    setSelectedFolderId(entry.folderId);
-    setDetailError('');
-    setDetailLoading(true);
-    setSelectedKey(entry.key);
+  function navigate(id: string, key = '') {
+    setView((value) => ({
+      ...emptyFolderView(id),
+      directoryKey: key,
+      directories: id === value.folderId ? value.directories : [],
+      storedResult: id === value.folderId ? value.storedResult : null,
+    }));
+  }
+  function openDetails(
+    entry: Pick<ExplorerFile, 'key' | 'folderId'>,
+    nextReviewEntry: ExplorerFile | null = null,
+  ) {
+    setView((value) => ({
+      ...value,
+      selected:
+        entry.key !== value.selectedKey ||
+        entry.folderId !== value.selectedFolderId
+          ? null
+          : value.selected,
+      selectedFolderId: entry.folderId,
+      detailError: '',
+      detailLoading: true,
+      selectedKey: entry.key,
+      reviewEntry: nextReviewEntry,
+    }));
     setDetailRequest((value) => value + 1);
   }
   function groupBrowse(name: string, source: string, nextCategory: string) {
-    setVirtual(true);
-    setCourse(name);
-    setSourceKey(source);
-    setCategory(nextCategory);
-    setQuery('');
-    setOffset(0);
-    setSelectedKey('');
-    setSelected(null);
+    setView((value) => ({
+      ...value,
+      virtual: true,
+      course: name,
+      sourceKey: source,
+      category: nextCategory,
+      query: '',
+      offset: 0,
+      selectedKey: '',
+      selectedFolderId: '',
+      selected: null,
+      reviewEntry: null,
+      detailError: '',
+      detailLoading: false,
+    }));
   }
   async function scan(id: string) {
     setScanning(true);
@@ -310,7 +405,7 @@ export function KnowledgeExplorer({
             disabled={busy}
             onClick={() => {
               setReviewOpen(true);
-              setSelectedKey('');
+              closeDetails();
             }}
           >
             核对待确认（{result?.reviewCount ?? 0}）
@@ -394,10 +489,13 @@ export function KnowledgeExplorer({
                     aria-label="搜索文件"
                     value={query}
                     placeholder="搜索当前资料库及其子目录"
-                    onChange={(event) => {
-                      setQuery(event.target.value);
-                      setOffset(0);
-                    }}
+                    onChange={(event) =>
+                      setView((value) => ({
+                        ...value,
+                        query: event.target.value,
+                        offset: 0,
+                      }))
+                    }
                     maxLength={500}
                   />
                 </label>
@@ -608,10 +706,7 @@ export function KnowledgeExplorer({
                                 size="sm"
                                 variant="outline"
                                 disabled={busy}
-                                onClick={() => {
-                                  setReviewEntry(null);
-                                  openDetails(entry);
-                                }}
+                                onClick={() => openDetails(entry, null)}
                               >
                                 详情
                                 {entry.assignmentLocations.length > 0 &&
@@ -622,10 +717,7 @@ export function KnowledgeExplorer({
                                   size="sm"
                                   variant="outline"
                                   disabled={busy}
-                                  onClick={() => {
-                                    openDetails(entry);
-                                    setReviewEntry(entry);
-                                  }}
+                                  onClick={() => openDetails(entry, entry)}
                                 >
                                   核对
                                 </Button>
@@ -650,7 +742,12 @@ export function KnowledgeExplorer({
                   size="sm"
                   variant="outline"
                   disabled={!offset || loading}
-                  onClick={() => setOffset((value) => Math.max(0, value - 25))}
+                  onClick={() =>
+                    setView((value) => ({
+                      ...value,
+                      offset: Math.max(0, value.offset - 25),
+                    }))
+                  }
                 >
                   上一页
                 </Button>
@@ -662,7 +759,12 @@ export function KnowledgeExplorer({
                   size="sm"
                   variant="outline"
                   disabled={loading || offset + 25 >= (result?.total ?? 0)}
-                  onClick={() => setOffset((value) => value + 25)}
+                  onClick={() =>
+                    setView((value) => ({
+                      ...value,
+                      offset: value.offset + 25,
+                    }))
+                  }
                 >
                   下一页
                 </Button>
@@ -696,9 +798,12 @@ export function KnowledgeExplorer({
                       disabled={busy}
                       onClick={() =>
                         void run(async () => {
-                          await api.removeFolder(folder.id);
-                          setSelectedKey('');
-                          setSelected(null);
+                          const removedId = folder.id;
+                          await api.removeFolder(removedId);
+                          setFolders((items) =>
+                            items.filter((item) => item.id !== removedId),
+                          );
+                          setView(emptyFolderView());
                           return '已删除此文件夹的索引，电脑上的原文件完整保留。';
                         })
                       }
@@ -724,10 +829,7 @@ export function KnowledgeExplorer({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    setSelectedKey('');
-                    setSelected(null);
-                  }}
+                  onClick={closeDetails}
                 >
                   关闭详情
                 </Button>
@@ -742,10 +844,13 @@ export function KnowledgeExplorer({
                     size="sm"
                     variant="outline"
                     onClick={() =>
-                      openDetails({
-                        key: selectedKey,
-                        folderId: selectedFolderId,
-                      })
+                      openDetails(
+                        {
+                          key: selectedKey,
+                          folderId: selectedFolderId,
+                        },
+                        reviewEntry,
+                      )
                     }
                   >
                     重试详情
@@ -758,9 +863,11 @@ export function KnowledgeExplorer({
                   entry={reviewEntry}
                   api={api}
                   courses={courses}
-                  onClose={() => setReviewEntry(null)}
+                  onClose={() =>
+                    setView((value) => ({ ...value, reviewEntry: null }))
+                  }
                   onSaved={() => {
-                    setReviewEntry(null);
+                    setView((value) => ({ ...value, reviewEntry: null }));
                     setNotice('人工核对已保存；未确定字段继续待确认。');
                     setRevision((value) => value + 1);
                   }}
