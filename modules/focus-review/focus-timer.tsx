@@ -1,85 +1,302 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties, type SubmitEvent } from 'react';
 import { Pause, Play, RotateCcw, TimerReset } from 'lucide-react';
 import { DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
-import { remainingSeconds } from '../calendar';
+import {
+  POMODORO_POLICY_BOUNDS,
+  createPomodoroTimerController,
+  describeCycleBanner,
+  isBreakPhase,
+  phaseDurationSeconds,
+  type BreakPhase,
+  type PomodoroCyclePolicyInput,
+  type PomodoroTimerSnapshot,
+} from './pomodoro-cycle';
+
 type Clock = () => number;
+type FocusTimerDesktop = Pick<NonNullable<Window['qishiDesktop']>, 'recordActivity' | 'notify'>;
 const monotonic = () => performance.now();
-export function useFocusTimer(desktop: Pick<NonNullable<Window['qishiDesktop']>, 'recordActivity' | 'notify'> | undefined,
-  focused: { id: string; taskId?: string | null } | undefined, showNotice: (message: string) => void, clock: Clock = monotonic) {
-  const [pomodoroSeconds, setPomodoroSeconds] = useState(25 * 60);
-  const [pomodoroMinutes, setPomodoroMinutes] = useState(25);
-  const [pomodoroRunning, setPomodoroRunning] = useState(false);
-  const activitySessionId = useRef<string | null>(null);
-  const pomodoroDeadline = useRef<number | null>(null);
+
+export function useFocusTimer(
+  desktop: FocusTimerDesktop | undefined,
+  focused: { id: string; taskId?: string | null } | undefined,
+  showNotice: (message: string) => void,
+  clock: Clock = monotonic,
+  initialPolicy?: PomodoroCyclePolicyInput,
+) {
+  const [controller] = useState(() =>
+    createPomodoroTimerController({
+      desktop,
+      focused,
+      showNotice,
+      clock,
+      policy: initialPolicy,
+    }),
+  );
+  const [snapshot, setSnapshot] = useState<PomodoroTimerSnapshot>(() => controller.getSnapshot());
+
   useEffect(() => {
-    if (!pomodoroRunning) return;
-    const refresh = () => { if (pomodoroDeadline.current !== null) setPomodoroSeconds(remainingSeconds(pomodoroDeadline.current, clock())); };
+    controller.setDeps({ desktop, focused, showNotice, clock });
+  }, [controller, desktop, focused, showNotice, clock]);
+
+  useEffect(() => controller.subscribe(setSnapshot), [controller]);
+
+  useEffect(() => {
+    if (!snapshot.pomodoroRunning) return;
+    const refresh = () => {
+      controller.tick();
+    };
     const timer = window.setInterval(refresh, 250);
     window.addEventListener('focus', refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [pomodoroRunning]);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [controller, snapshot.pomodoroRunning]);
 
-  useEffect(() => {
-    if (!pomodoroRunning || pomodoroSeconds > 0) return;
-    const completion = window.setTimeout(() => {
-      setPomodoroRunning(false);
-      if (desktop && activitySessionId.current) {
-        const sessionId = activitySessionId.current;
-        activitySessionId.current = null;
-        void desktop.recordActivity({ type: 'finish', sessionId }).catch(() => showNotice('专注已结束，但执行记录保存失败'));
-      }
-      showNotice('本轮专注完成，起来活动一下吧');
-      if (desktop) void desktop.notify('番茄钟完成', '本轮专注已经结束，休息几分钟再继续。').catch(() => showNotice('本轮专注完成，但系统通知发送失败'));
-    }, 0);
-    return () => window.clearTimeout(completion);
-  }, [pomodoroRunning, pomodoroSeconds]);
-  const togglePomodoro = async () => {
-    if (pomodoroRunning) {
-      if (desktop && activitySessionId.current) {
-        try { await desktop.recordActivity({ type: 'pause', sessionId: activitySessionId.current }); }
-        catch { showNotice('暂停记录保存失败，请重试'); return; }
-      }
-      if (pomodoroDeadline.current !== null) setPomodoroSeconds(remainingSeconds(pomodoroDeadline.current, clock()));
-      pomodoroDeadline.current = null;
-      setPomodoroRunning(false);
-    } else {
-      if (desktop) {
-        try {
-          if (activitySessionId.current) await desktop.recordActivity({ type: 'resume', sessionId: activitySessionId.current });
-          else {
-            const session = await desktop.recordActivity({ type: 'start', taskId: focused?.taskId ?? undefined, blockId: focused?.id, source: 'pomodoro' });
-            activitySessionId.current = session.id;
-          }
-        } catch (error) { showNotice(error instanceof Error ? error.message : '开始专注失败'); return; }
-      }
-      const seconds = pomodoroSeconds || pomodoroMinutes * 60;
-      pomodoroDeadline.current = clock() + seconds * 1000;
-      setPomodoroSeconds(seconds);
-      setPomodoroRunning(true);
+  const togglePomodoro = () => controller.toggle();
+  const choosePomodoroMinutes = (minutes: number) => controller.chooseFocusMinutes(minutes);
+  const startBreak = (phase?: BreakPhase) => controller.startBreak(phase);
+  const skipBreak = () => {
+    controller.skipBreak();
+  };
+  const returnToFocus = () => {
+    controller.returnToFocus();
+  };
+  const resetTimer = () => controller.resetCurrentPhase();
+  const resetCycle = () => controller.resetCycle();
+  const updatePolicy = (patch: PomodoroCyclePolicyInput): string | null => {
+    try {
+      controller.updatePolicy(patch);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : '休息节奏配置无效';
     }
   };
 
-  const choosePomodoroMinutes = async (minutes: number) => {
-    if (desktop && activitySessionId.current) {
-      try { await desktop.recordActivity({ type: 'cancel', sessionId: activitySessionId.current }); }
-      catch { showNotice('重置专注记录失败，请重试'); return; }
-      activitySessionId.current = null;
-    }
-    pomodoroDeadline.current = null;
-    setPomodoroRunning(false);
-    setPomodoroMinutes(minutes);
-    setPomodoroSeconds(minutes * 60);
+  return {
+    pomodoroSeconds: snapshot.pomodoroSeconds,
+    pomodoroMinutes: snapshot.pomodoroMinutes,
+    pomodoroRunning: snapshot.pomodoroRunning,
+    phase: snapshot.phase,
+    completedRounds: snapshot.completedRounds,
+    pendingBreak: snapshot.pendingBreak,
+    policy: snapshot.policy,
+    togglePomodoro,
+    choosePomodoroMinutes,
+    startBreak,
+    skipBreak,
+    returnToFocus,
+    resetTimer,
+    resetCycle,
+    updatePolicy,
   };
-
-  return { pomodoroSeconds, pomodoroMinutes, pomodoroRunning, togglePomodoro, choosePomodoroMinutes };
 }
 
-export function FocusTimerDialog({ pomodoroSeconds, pomodoroMinutes, pomodoroRunning, choosePomodoroMinutes, togglePomodoro }: ReturnType<typeof useFocusTimer>) {
-  return <DialogContent className="qishi-dialog pomodoro-dialog">
-          <DialogHeader><div className="detail-icon ai"><TimerReset /></div><DialogTitle>番茄钟专注</DialogTitle><DialogDescription>选择一段专注时长。倒计时结束后会发送系统提醒。</DialogDescription></DialogHeader>
-          <div className="pomodoro-presets">{[25, 45, 60].map((minutes) => <button key={minutes} className={pomodoroMinutes === minutes ? 'active' : ''} onClick={() => void choosePomodoroMinutes(minutes)}>{minutes}<small>分钟</small></button>)}</div>
-          <div className="pomodoro-clock" style={{ '--pomodoro-progress': `${pomodoroMinutes ? (1 - pomodoroSeconds / (pomodoroMinutes * 60)) * 360 : 0}deg` } as CSSProperties}><span><small>{pomodoroRunning ? '专注中' : pomodoroSeconds === 0 ? '已完成' : '准备开始'}</small><strong>{String(Math.floor(pomodoroSeconds / 60)).padStart(2, '0')}:{String(pomodoroSeconds % 60).padStart(2, '0')}</strong></span></div>
-          <div className="pomodoro-actions"><Button variant="outline" onClick={() => void choosePomodoroMinutes(pomodoroMinutes)}><RotateCcw />重置</Button><Button onClick={() => { void togglePomodoro(); }}>{pomodoroRunning ? <Pause /> : <Play />}{pomodoroRunning ? '暂停' : '开始专注'}</Button></div>
-        </DialogContent>;
+export function FocusTimerDialog({
+  pomodoroSeconds,
+  pomodoroMinutes,
+  pomodoroRunning,
+  phase,
+  completedRounds,
+  pendingBreak,
+  policy,
+  choosePomodoroMinutes,
+  togglePomodoro,
+  startBreak,
+  skipBreak,
+  returnToFocus,
+  resetTimer,
+  resetCycle,
+  updatePolicy,
+}: ReturnType<typeof useFocusTimer>) {
+  const [shortDraft, setShortDraft] = useState(String(policy.shortBreakMinutes));
+  const [longDraft, setLongDraft] = useState(String(policy.longBreakMinutes));
+  const [intervalDraft, setIntervalDraft] = useState(String(policy.longBreakInterval));
+  const [policyError, setPolicyError] = useState<string | null>(null);
+
+  const banner = describeCycleBanner({ phase, completedRounds, pendingBreak, policy });
+  const totalSeconds = phaseDurationSeconds(phase, pomodoroMinutes, policy);
+  const progressDeg = totalSeconds > 0 ? Math.min(360, Math.max(0, (1 - pomodoroSeconds / totalSeconds) * 360)) : 0;
+  const phaseLabel =
+    phase === 'short_break'
+      ? pomodoroRunning
+        ? '短休中'
+        : '短休暂停'
+      : phase === 'long_break'
+        ? pomodoroRunning
+          ? '长休中'
+          : '长休暂停'
+        : pomodoroRunning
+          ? '专注中'
+          : pendingBreak
+            ? '本轮完成'
+            : pomodoroSeconds === 0
+              ? '已完成'
+              : '准备开始';
+
+  const applyPolicy = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const parseDraft = (raw: string) => (raw.trim() === '' ? Number.NaN : Number(raw));
+    const error = updatePolicy({
+      shortBreakMinutes: parseDraft(shortDraft),
+      longBreakMinutes: parseDraft(longDraft),
+      longBreakInterval: parseDraft(intervalDraft),
+    });
+    setPolicyError(error);
+  };
+
+  return (
+    <DialogContent className="qishi-dialog pomodoro-dialog">
+      <DialogHeader>
+        <div className="detail-icon ai">
+          <TimerReset />
+        </div>
+        <DialogTitle>番茄钟专注</DialogTitle>
+        <DialogDescription>选择一段专注时长。专注结束后按轮次提示休息，休息不计入专注执行记录。</DialogDescription>
+      </DialogHeader>
+
+      <div className="pomodoro-cycle-meta">
+        <span>
+          已完成 <strong>{completedRounds}</strong> 轮专注 · 短休 {policy.shortBreakMinutes} 分钟 / 每{' '}
+          {policy.longBreakInterval} 轮长休 {policy.longBreakMinutes} 分钟
+        </span>
+        <div className="pomodoro-cycle-banner-actions">
+          {phase === 'focus' && !pendingBreak && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => void startBreak('short_break')}>
+              进入短休
+            </Button>
+          )}
+          {completedRounds > 0 && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => void resetCycle()}>
+              重置轮次
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {banner && (
+        <div className={`pomodoro-cycle-banner ${banner.kind === 'pending_break' ? 'is-pending' : ''}`}>
+          <output>{banner.text}</output>
+          {banner.kind === 'pending_break' && <small>点击「开始休息」后开始本地休息倒计时，不会自动启动。</small>}
+          <div className="pomodoro-cycle-banner-actions">
+            {banner.kind === 'pending_break' ? (
+              <>
+                <Button type="button" size="sm" onClick={() => void startBreak()}>
+                  开始休息
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={skipBreak}>
+                  跳过休息
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button type="button" size="sm" onClick={returnToFocus}>
+                  返回专注
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={skipBreak}>
+                  跳过休息
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="pomodoro-presets">
+        {[25, 45, 60].map((minutes) => (
+          <button
+            type="button"
+            key={minutes}
+            className={phase === 'focus' && pomodoroMinutes === minutes ? 'active' : ''}
+            onClick={() => void choosePomodoroMinutes(minutes)}
+          >
+            {minutes}
+            <small>分钟</small>
+          </button>
+        ))}
+      </div>
+
+      <div className="pomodoro-clock" style={{ '--pomodoro-progress': `${progressDeg}deg` } as CSSProperties}>
+        <span>
+          <small>{phaseLabel}</small>
+          <strong>
+            {String(Math.floor(pomodoroSeconds / 60)).padStart(2, '0')}:{String(pomodoroSeconds % 60).padStart(2, '0')}
+          </strong>
+        </span>
+      </div>
+
+      <div className="pomodoro-actions">
+        <Button type="button" variant="outline" onClick={() => void resetTimer()}>
+          <RotateCcw />
+          重置
+        </Button>
+        <Button
+          type="button"
+          onClick={() => {
+            void togglePomodoro();
+          }}
+        >
+          {pomodoroRunning ? <Pause /> : <Play />}
+          {pomodoroRunning ? '暂停' : isBreakPhase(phase) ? '继续休息' : '开始专注'}
+        </Button>
+      </div>
+
+      <details className="pomodoro-cycle-settings">
+        <summary>休息节奏设置</summary>
+        <form onSubmit={applyPolicy}>
+          <div className="pomodoro-cycle-policy-grid">
+            <label>
+              短休（{POMODORO_POLICY_BOUNDS.shortBreakMinutes.min}–{POMODORO_POLICY_BOUNDS.shortBreakMinutes.max} 分钟）
+              <input
+                type="number"
+                min={POMODORO_POLICY_BOUNDS.shortBreakMinutes.min}
+                max={POMODORO_POLICY_BOUNDS.shortBreakMinutes.max}
+                step={1}
+                value={shortDraft}
+                onChange={(event) => {
+                  setShortDraft(event.target.value);
+                  setPolicyError(null);
+                }}
+              />
+            </label>
+            <label>
+              长休（{POMODORO_POLICY_BOUNDS.longBreakMinutes.min}–{POMODORO_POLICY_BOUNDS.longBreakMinutes.max} 分钟）
+              <input
+                type="number"
+                min={POMODORO_POLICY_BOUNDS.longBreakMinutes.min}
+                max={POMODORO_POLICY_BOUNDS.longBreakMinutes.max}
+                step={1}
+                value={longDraft}
+                onChange={(event) => {
+                  setLongDraft(event.target.value);
+                  setPolicyError(null);
+                }}
+              />
+            </label>
+            <label>
+              长休间隔（{POMODORO_POLICY_BOUNDS.longBreakInterval.min}–{POMODORO_POLICY_BOUNDS.longBreakInterval.max} 轮）
+              <input
+                type="number"
+                min={POMODORO_POLICY_BOUNDS.longBreakInterval.min}
+                max={POMODORO_POLICY_BOUNDS.longBreakInterval.max}
+                step={1}
+                value={intervalDraft}
+                onChange={(event) => {
+                  setIntervalDraft(event.target.value);
+                  setPolicyError(null);
+                }}
+              />
+            </label>
+          </div>
+          {policyError && <p className="pomodoro-cycle-policy-error">{policyError}</p>}
+          <div className="pomodoro-cycle-banner-actions" style={{ marginTop: 8 }}>
+            <Button type="submit" size="sm" variant="outline">
+              应用节奏
+            </Button>
+          </div>
+        </form>
+      </details>
+    </DialogContent>
+  );
 }
