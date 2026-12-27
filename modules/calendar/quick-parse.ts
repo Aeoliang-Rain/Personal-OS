@@ -86,30 +86,39 @@ function takeDate(text: string, todayIso: string): DateTake {
     if (isValidIso(date)) return dateTake(text, match.index, match[0].length, date, match[0]);
     return { rest: text, token: match[0].trim(), error: '日期无效，请检查年月日' };
   }
-  // 月日：10月3日 / 10月3号 / 10-3。默认今年，已过顺延一年；后面紧跟点/冒号的（如“1-2点”）不当日期。
+  // 月日：10月3日 / 10月3号 / 10-3。默认今年，已过顺延至下一个有效年份（含闰年 2月29日）；后面紧跟点/冒号的（如“1-2点”）不当日期。
   match = text.match(/(?<!第)(\d{1,2})\s*[月/-]\s*(\d{1,2})\s*[日号]?(?![点时:：])/);
   if (match && match.index !== undefined) {
-    const iso = `${todayIso.slice(0, 4)}-${pad(Number(match[1]))}-${pad(Number(match[2]))}`;
-    if (isValidIso(iso)) {
-      const date = iso >= todayIso ? iso : `${Number(todayIso.slice(0, 4)) + 1}-${pad(Number(match[1]))}-${pad(Number(match[2]))}`;
-      return dateTake(text, match.index, match[0].length, date, match[0]);
+    const month = Number(match[1]);
+    const day = Number(match[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const startYear = Number(todayIso.slice(0, 4));
+      for (let offset = 0; offset <= 8; offset += 1) {
+        const candidate = `${String(startYear + offset).padStart(4, '0')}-${pad(month)}-${pad(day)}`;
+        if (isValidIso(candidate) && candidate >= todayIso) {
+          return dateTake(text, match.index, match[0].length, candidate, match[0]);
+        }
+      }
     }
     return { rest: text, token: match[0].trim(), error: '日期无效，请检查月份和日期' };
   }
-  // X号 / X日：本月，已过顺延下月；“3号楼”这类门牌不算日期。
+  // X号 / X日：本月，已过或本月无该日则顺延至下一个有效月份；“3号楼”这类门牌不算日期。
   match = text.match(/(?<!第)(\d{1,2})\s*[日号](?![楼\d])/);
   if (match && match.index !== undefined) {
     const day = Number(match[1]);
-    const base = new Date(`${todayIso}T00:00:00Z`);
-    let year = base.getUTCFullYear();
-    let month = base.getUTCMonth() + 1;
-    let iso = `${year}-${pad(month)}-${pad(day)}`;
-    if (iso < todayIso) {
-      month += 1;
-      if (month > 12) { month = 1; year += 1; }
-      iso = `${year}-${pad(month)}-${pad(day)}`;
+    if (day >= 1 && day <= 31) {
+      const base = new Date(`${todayIso}T00:00:00Z`);
+      let year = base.getUTCFullYear();
+      let month = base.getUTCMonth() + 1;
+      for (let offset = 0; offset <= 12; offset += 1) {
+        const candidate = `${String(year).padStart(4, '0')}-${pad(month)}-${pad(day)}`;
+        if (isValidIso(candidate) && candidate >= todayIso) {
+          return dateTake(text, match.index, match[0].length, candidate, match[0]);
+        }
+        month += 1;
+        if (month > 12) { month = 1; year += 1; }
+      }
     }
-    if (isValidIso(iso)) return dateTake(text, match.index, match[0].length, iso, match[0]);
   }
   // 相对日：大后天 / 后天 / 明天 / 明晚 / 今天 / 今晚。
   const relatives: Array<[RegExp, number]> = [[/大后天/, 3], [/后天/, 2], [/明天|明晚/, 1], [/今天|今晚/, 0]];
