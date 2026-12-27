@@ -88,5 +88,39 @@ assert(coach.validateWorkoutPlacement({ ...high, startTime: '09:30' }, blocks, n
   const summary = h.dailyHealth(date, base, [{ ...base, date }], [high], health, profile, now);
   assert.equal(summary.consumed.calories, 2000); assert.equal(summary.nutrition.targets.calories, 2000);
   assert.equal(summary.nutrition.suggestedTargets.calories, 2100, 'training adjustment is a suggestion, never an automatic target change');
+  const pushupAiPlan = { ...aiPlan, exercises: [{ name: '俯卧撑', targetSets: 2, minReps: 8, maxReps: 10, targetRPE: 7, restSeconds: 90 }] };
+  for (const disliked of ['深蹲, ', '深蹲, ---']) {
+    const dislikedInput = { ...aiInput, health: { ...aiInput.health, preferences: { ...aiInput.health.preferences, disliked } } };
+    const fallbackWithDisliked = coach.fallbackTraining(dislikedInput);
+    assert.equal(fallbackWithDisliked.shouldTrain, true, `disliked "${disliked}" should not wipe out all template exercises`);
+    assert.deepEqual(Array.from(fallbackWithDisliked.exercises, (item) => item.name), ['臀桥', '提踵']);
+    const parsedAi = coach.parseRecommendation(JSON.stringify(pushupAiPlan), dislikedInput);
+    assert.equal(parsedAi.source, 'AI');
+    assert.equal(parsedAi.exercises[0].name, '俯卧撑');
+    const recommendedAi = await coach.recommendTraining(dislikedInput, async () => JSON.stringify(pushupAiPlan));
+    assert.equal(recommendedAi.source, 'AI');
+    assert.equal(recommendedAi.shouldTrain, true);
+    assert.throws(() => coach.parseRecommendation(JSON.stringify(aiPlan), dislikedInput), /建议包含不喜欢的动作/);
+  }
+  const blankDislikedInput = { ...aiInput, health: { ...aiInput.health, preferences: { ...aiInput.health.preferences, disliked: ' , \n\t ' } } };
+  assert.deepEqual(Array.from(coach.fallbackTraining(blankDislikedInput).exercises, (item) => item.name), ['徒手深蹲', '臀桥', '提踵']);
+  for (const preferred of ['卧推, ', ' 卧推 , \n 徒手深蹲 , ']) {
+    const preferredInput = { ...input, health: { ...health, preferences: { ...health.preferences, preferred } } };
+    const rec = coach.fallbackTraining(preferredInput);
+    assert.equal(rec.shouldTrain, true);
+    assert.deepEqual(Array.from(rec.exercises, (item) => item.name), ['卧推', '徒手深蹲', '臀桥', '提踵']);
+    assert.equal(h.validateWorkout({ id: 'pref-rec', title: rec.title, date: rec.date, startTime: rec.startTime, duration: rec.duration, exercises: Array.from(rec.exercises, (item) => item.name).join('、'), completed: false, status: 'planned', workoutType: rec.workoutType, intensity: rec.intensity, exerciseEntries: rec.exercises }), '');
+  }
+  const normalizedTrailing = h.normalizeWorkout({ ...workout, status: undefined, exerciseEntries: undefined, exercises: '深蹲, \n' });
+  assert.deepEqual(Array.from(normalizedTrailing.exerciseEntries, (item) => item.name), ['深蹲']);
+  assert.deepEqual(Array.from(normalizedTrailing.exerciseEntries, (item) => item.order), [0]);
+  assert.equal(h.validateWorkout(normalizedTrailing), '');
+  const normalizedMulti = h.normalizeWorkout({ ...workout, status: undefined, exerciseEntries: undefined, exercises: ' 深蹲 , \n 卧推 ， \r\n' });
+  assert.deepEqual(Array.from(normalizedMulti.exerciseEntries, (item) => item.name), ['深蹲', '卧推']);
+  assert.deepEqual(Array.from(normalizedMulti.exerciseEntries, (item) => item.order), [0, 1]);
+  assert.equal(h.validateWorkout(normalizedMulti), '');
+  const normalizedBlank = h.normalizeWorkout({ ...workout, status: undefined, exerciseEntries: undefined, exercises: ' , \n ' });
+  assert.deepEqual(Array.from(normalizedBlank.exerciseEntries), []);
+  assert.equal(h.validateWorkout(normalizedBlank), '');
   console.log('PASS: health migration, progression, recovery, nutrition adjustment, privacy, availability, workout/calendar reconciliation, feedback, JSON validation and AI fallback');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
