@@ -6,6 +6,7 @@ import { slotTimes } from '../schedule-safety';
 import { holidayForDate } from '../china-holidays';
 import type { CalendarEvent, CalendarSnapshot, Course } from '../contracts';
 import { WeekWorkloadSummary } from './WeekWorkloadSummary';
+import { SemesterHolidayOverview } from './SemesterHolidayOverview';
 
 export type CalendarWeekProps = {
   weekNumber: number;
@@ -18,10 +19,15 @@ export type CalendarWeekProps = {
   onCreate: (day: number, start: string, end: string) => void;
   openCourse: (course: Course) => void;
   openCustom: (event: CalendarEvent) => void;
+  allCourses?: readonly Course[];
+  todayDate?: string;
+  semesterStart?: string;
+  totalWeeks?: number;
 };
 
 export function CalendarWeek({ weekNumber, weekDates, livePosition, visibleCourses, visibleCustom, annotations,
-  onDay, onCreate, openCourse, openCustom }: CalendarWeekProps) {
+  onDay, onCreate, openCourse, openCustom, allCourses, todayDate, semesterStart, totalWeeks }: CalendarWeekProps) {
+  const effectiveToday = todayDate ?? dateForWeekDay(livePosition.week, livePosition.day);
   return (<div className="calendar-scroll">
                 <WeekWorkloadSummary
                   weekNumber={weekNumber}
@@ -56,5 +62,13 @@ export function CalendarWeek({ weekNumber, weekDates, livePosition, visibleCours
                     return <div key={`stack-${index}`} className="week-event-stack" style={{ gridColumn: day + 1, gridRow: row + 1 }}>{courses.map((course) => <button key={course.id} className={`course-card ${course.tone} ${holidayForCourse([...annotations], dateForWeekDay(weekNumber, course.day), course.id) ? 'holiday-absent' : ''}`} onClick={() => openCourse(course)}><span className="course-dot" /><strong>{course.name}{row > course.row ? '（续）' : ''}</strong><small>{course.time} · {course.location}</small>{holidayForCourse([...annotations], dateForWeekDay(weekNumber, course.day), course.id) && <em>课程记录保留 · 假期不出席</em>}</button>)}{events.map((event) => <button key={event.id} className="course-card custom" onClick={() => openCustom(event)}><span className="course-dot" /><strong>{event.completed ? '✓ ' : ''}{event.title}</strong><small>{customTime(event)} · 个人</small></button>)}</div>;
                   })}
                 </div>
+                <SemesterHolidayOverview
+                  todayDate={effectiveToday}
+                  courses={allCourses ?? visibleCourses}
+                  annotations={annotations}
+                  semesterStart={semesterStart}
+                  totalWeeks={totalWeeks}
+                  defaultOpen={false}
+                />
               </div>);
 }
