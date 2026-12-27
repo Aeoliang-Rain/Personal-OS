@@ -276,4 +276,274 @@ void test('unique long course title stems reconcile folder aliases locally, with
   assert.equal(view.course.courseId, 'magnetism'); assert(ctx.calls[0].input.knownCourses.includes('星光场与磁性物理'));
   const count = ctx.calls.length; await ctx.manager.listKnowledgeCourses(); assert.equal(ctx.manager.getDocumentProfile(file.hash).course.courseId, 'magnetism'); assert.equal(ctx.calls.length, count);
 }));
+
+void test('KnowledgeSettings resets stale analysis folder selection on pause, remove, and refresh', () => fixture(async ctx => {
+  const folderADir = path.join(ctx.root, 'alpha-folder'), folderBDir = path.join(ctx.root, 'beta-folder');
+  fs.mkdirSync(folderADir); fs.mkdirSync(folderBDir);
+  fs.writeFileSync(path.join(folderADir, 'a.txt'), '磁畴理论 课程资料 Alpha');
+  fs.writeFileSync(path.join(folderBDir, 'b.txt'), '磁畴理论 课程资料 Beta');
+  const folderA = await ctx.manager.addFolder(folderADir), folderB = await ctx.manager.addFolder(folderBDir);
+  await ctx.manager.scanFolder(folderA.id); await ctx.manager.scanFolder(folderB.id);
+  for (const file of ctx.manager.listFiles().files) ctx.manager.parseFile(file.hash);
+  await ctx.manager.whenIdle();
+
+  const instances = new Map(), timers = new Map(), inflight = new Set();
+  let current = null, dirty = false, idCounter = 0, timerId = 0;
+  const Fragment = Symbol('Fragment');
+  const react = {
+    Fragment,
+    useState(initial) {
+      const slot = current, index = slot.cursor++;
+      if (!(index in slot.states)) slot.states[index] = typeof initial === 'function' ? initial() : initial;
+      return [slot.states[index], next => {
+        const value = typeof next === 'function' ? next(slot.states[index]) : next;
+        if (!Object.is(value, slot.states[index])) { slot.states[index] = value; dirty = true; }
+      }];
+    },
+    useRef(initial) {
+      const slot = current, index = slot.cursor++;
+      if (!(index in slot.refs)) slot.refs[index] = { current: initial };
+      return slot.refs[index];
+    },
+    useId() {
+      const slot = current, index = slot.cursor++;
+      if (!(index in slot.ids)) slot.ids[index] = `r${++idCounter}`;
+      return slot.ids[index];
+    },
+    useEffect(fn, deps) {
+      const slot = current, index = slot.cursor++;
+      slot.pendingEffects.push({ index, fn, deps });
+    },
+  };
+  const jsxRuntime = { Fragment, jsx: (type, props, key) => ({ type, props: props || {}, key }), jsxs: (type, props, key) => ({ type, props: props || {}, key }) };
+  const fakeSetTimeout = fn => { const id = ++timerId; timers.set(id, fn); return id; };
+  const fakeClearTimeout = id => { timers.delete(id); };
+  const fakeSetInterval = () => ++timerId;
+  const fakeClearInterval = () => {};
+
+  const searchPropsLog = [];
+  const stubs = {
+    react,
+    'react/jsx-runtime': jsxRuntime,
+    '@/components/ui/button': { Button: 'button' },
+    './KnowledgeExplorer': { KnowledgeExplorer: () => null },
+    './KnowledgeClassification': { KnowledgeClassification: () => null },
+    './KnowledgeDocumentProfile': { KnowledgeDocumentProfile: () => null },
+    './KnowledgeAssignmentSections': { KnowledgeAssignmentSections: () => null },
+    './KnowledgeSearch': { KnowledgeSearch: props => { searchPropsLog.push(props); return { type: 'KnowledgeSearch', props }; } },
+  };
+  const modCache = new Map();
+  function loadComponent(target) {
+    if (modCache.has(target)) return modCache.get(target).exports;
+    const mod = { exports: {} }; modCache.set(target, mod);
+    const output = ts.transpileModule(fs.readFileSync(target, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      fileName: target,
+    }).outputText;
+    vm.runInThisContext(`(function(exports,require,module,setTimeout,clearTimeout,setInterval,clearInterval){${output}\n})`, { filename: target })(
+      mod.exports,
+      specifier => {
+        if (Object.hasOwn(stubs, specifier)) return stubs[specifier];
+        if (specifier.endsWith('.css')) return {};
+        if (!specifier.startsWith('.')) return require(specifier);
+        const base = path.resolve(path.dirname(target), specifier);
+        for (const candidate of [base, `${base}.tsx`, `${base}.ts`]) {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return loadComponent(candidate);
+        }
+        throw new Error(`Cannot resolve ${specifier} from ${target}`);
+      },
+      mod, fakeSetTimeout, fakeClearTimeout, fakeSetInterval, fakeClearInterval,
+    );
+    return mod.exports;
+  }
+
+  const { KnowledgeSettings } = loadComponent(path.resolve(__dirname, '../modules/knowledge/components/KnowledgeSettings.tsx'));
+  const analyzeCalls = [];
+  const track = fn => (...args) => {
+    const promise = Promise.resolve().then(() => fn(...args));
+    inflight.add(promise);
+    void promise.finally(() => inflight.delete(promise));
+    return promise;
+  };
+  const api = {
+    listKnowledgeCourses: track(() => ctx.manager.listKnowledgeCourses()),
+    listFolders: track(() => ctx.manager.listFolders()),
+    searchFiles: track((query, opts) => ctx.manager.searchFiles(query, opts)),
+    getClassifierInfo: track(async () => ({ configured: true, service: 'local', model: 'fixture' })),
+    getAnalyzerInfo: track(async () => ({ configured: true, service: 'local', model: 'fixture' })),
+    setFolderEnabled: track((id, enabled) => ctx.manager.setFolderEnabled(id, enabled)),
+    removeFolder: track(id => ctx.manager.removeFolder(id)),
+    scanFolder: track(id => ctx.manager.scanFolder(id)),
+    analyzeUnanalyzed: track(opts => { analyzeCalls.push(opts); return ctx.manager.analyzeUnanalyzed(opts); }),
+  };
+
+  function depsChanged(prev, next) {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true;
+    return false;
+  }
+  function renderNode(node, pathKey, seen) {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderNode(child, `${pathKey}[${idx}]`, seen));
+    if (typeof node.type === 'function') {
+      const key = `${pathKey}:${node.type.name || 'fn'}:${node.key ?? ''}`;
+      seen.add(key);
+      let slot = instances.get(key);
+      if (!slot) { slot = { states: [], refs: [], ids: [], effects: [], pendingEffects: [], cursor: 0 }; instances.set(key, slot); }
+      slot.cursor = 0; slot.pendingEffects = [];
+      const prev = current; current = slot;
+      let rendered;
+      try { rendered = node.type(node.props); } finally { current = prev; }
+      return renderNode(rendered, key, seen);
+    }
+    if (node.props && 'children' in node.props) {
+      return { ...node, props: { ...node.props, children: renderNode(node.props.children, `${pathKey}/${String(node.type)}`, seen) } };
+    }
+    return node;
+  }
+  let tree = null;
+  function render() {
+    for (let pass = 0; pass < 10; pass++) {
+      dirty = false;
+      const seen = new Set();
+      tree = renderNode({ type: KnowledgeSettings, props: { api }, key: 'root' }, 'root', seen);
+      for (const [key, slot] of instances) {
+        if (!seen.has(key)) { for (const eff of slot.effects) if (eff?.cleanup) eff.cleanup(); instances.delete(key); }
+      }
+      for (const key of seen) {
+        const slot = instances.get(key);
+        if (!slot) continue;
+        for (const pending of slot.pendingEffects) {
+          const prev = slot.effects[pending.index];
+          if (!prev || depsChanged(prev.deps, pending.deps)) {
+            if (prev?.cleanup) prev.cleanup();
+            const cleanup = pending.fn();
+            slot.effects[pending.index] = { deps: pending.deps, cleanup: typeof cleanup === 'function' ? cleanup : null };
+          }
+        }
+      }
+      if (!dirty) break;
+    }
+    return tree;
+  }
+  async function settle(runTimers = true) {
+    for (let round = 0; round < 12; round++) {
+      while (inflight.size) { await Promise.allSettled(inflight); await tick(); }
+      await tick();
+      if (dirty) render();
+      if (runTimers && timers.size) {
+        const batch = Array.from(timers.entries()); timers.clear();
+        for (const [, fn] of batch) fn();
+        while (inflight.size) { await Promise.allSettled(inflight); await tick(); }
+        await tick();
+        if (dirty) render();
+      } else if (!dirty && !inflight.size) break;
+    }
+    return tree;
+  }
+  const findAll = (node, predicate, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (Array.isArray(node)) { for (const item of node) findAll(item, predicate, acc); return acc; }
+    if (predicate(node)) acc.push(node);
+    if (node.props && 'children' in node.props) findAll(node.props.children, predicate, acc);
+    return acc;
+  };
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    return node.props && 'children' in node.props ? textOf(node.props.children) : '';
+  };
+  const analysisSelect = () => findAll(tree, el => el.type === 'select' && String(el.props.id).endsWith('-analysis-folder'))[0];
+  const optionValues = select => findAll(select, el => el.type === 'option').map(el => el.props.value);
+  const findButton = label => findAll(tree, el => el.type === 'button' && textOf(el) === label)[0];
+  const folderActionButton = (folderPath, label) => {
+    const article = findAll(tree, el => el.type === 'article' && textOf(el).includes(folderPath))[0];
+    assert.ok(article, `missing folder article for ${folderPath}`);
+    return findAll(article, el => el.type === 'button' && textOf(el) === label)[0];
+  };
+
+  try {
+    render();
+    const details = findAll(tree, el => el.type === 'details' && el.props.className === 'knowledge-advanced')[0];
+    details.props.onToggle({ currentTarget: { open: true } });
+    await settle(true);
+
+    assert.deepEqual(optionValues(analysisSelect()), ['', folderA.id, folderB.id]);
+    assert.equal(analysisSelect().props.value, '');
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, true);
+
+    // 1. Select Folder A, then pause Folder A: select value and button state must reset cleanly.
+    analysisSelect().props.onChange({ target: { value: folderA.id } });
+    render();
+    assert.equal(analysisSelect().props.value, folderA.id);
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, false);
+
+    folderActionButton(folderADir, '暂停').props.onClick();
+    await settle(true);
+    assert.deepEqual(optionValues(analysisSelect()), ['', folderB.id]);
+    assert.equal(analysisSelect().props.value, '', 'paused folder must clear select value to match 请选择目录');
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, true, 'analyze-folder button must disable after pausing selected folder');
+    findButton('分析当前目录（最多20）').props.onClick();
+    await settle(true);
+    assert.equal(analyzeCalls.length, 0, 'paused folder must not be submitted to analyzeUnanalyzed');
+
+    // Resuming Folder A restores it to options without resurrecting the cleared selection.
+    folderActionButton(folderADir, '恢复').props.onClick();
+    await settle(true);
+    assert.deepEqual(optionValues(analysisSelect()), ['', folderA.id, folderB.id]);
+    assert.equal(analysisSelect().props.value, '', 'resuming paused folder must not resurrect stale selection');
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, true);
+
+    // 2. Select Folder A again, then remove Folder A: must reset immediately (before 150ms refresh) and after refresh.
+    analysisSelect().props.onChange({ target: { value: folderA.id } });
+    render();
+    assert.equal(analysisSelect().props.value, folderA.id);
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, false);
+
+    folderActionButton(folderADir, '移除索引').props.onClick();
+    await settle(false);
+    assert.deepEqual(optionValues(analysisSelect()), ['', folderB.id], 'removed folder must disappear before debounce refresh');
+    assert.equal(analysisSelect().props.value, '', 'removed folder must reset select immediately');
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, true, 'button must disable immediately after folder removal');
+    assert.equal(searchPropsLog.at(-1).folders.some(item => item.id === folderA.id), false, 'KnowledgeSearch must receive updated folders immediately on removal');
+
+    await settle(true);
+    findButton('分析当前目录（最多20）').props.onClick();
+    await settle(true);
+    assert.equal(analyzeCalls.length, 0, 'removed folder must never be submitted to analyzeUnanalyzed');
+
+    // 3. Select valid enabled Folder B: submitting must pass folderB.id to analyzeUnanalyzed.
+    analysisSelect().props.onChange({ target: { value: folderB.id } });
+    render();
+    assert.equal(analysisSelect().props.value, folderB.id);
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, false);
+    findButton('分析当前目录（最多20）').props.onClick();
+    await settle(true);
+    await ctx.manager.whenIdle();
+    assert.deepEqual(analyzeCalls, [{ folderId: folderB.id, limit: 20 }]);
+
+    // 4. Remove Folder B externally (outside KnowledgeSettings) and refresh: must reset cleanly.
+    analyzeCalls.length = 0;
+    await ctx.manager.removeFolder(folderB.id);
+    findButton('刷新列表').props.onClick();
+    await settle(true);
+    assert.deepEqual(optionValues(analysisSelect()), ['']);
+    assert.equal(analysisSelect().props.value, '', 'externally removed folder must clear select on refresh');
+    assert.equal(findButton('分析当前目录（最多20）').props.disabled, true);
+    findButton('分析当前目录（最多20）').props.onClick();
+    await settle(true);
+    assert.equal(analyzeCalls.length, 0);
+
+    // Pure helper contract checks for folder-selection.ts.
+    const helper = loadComponent(path.resolve(__dirname, '../modules/knowledge/components/folder-selection.ts'));
+    assert.equal(helper.resolveAnalysisFolderId([{ id: 'a', enabled: true }, { id: 'b', enabled: false }], 'a'), 'a');
+    assert.equal(helper.resolveAnalysisFolderId([{ id: 'a', enabled: true }, { id: 'b', enabled: false }], 'b'), '');
+    assert.equal(helper.resolveAnalysisFolderId([{ id: 'a', enabled: true }], 'missing'), '');
+    assert.equal(helper.resolveAnalysisFolderId([], ''), '');
+  } finally {
+    for (const slot of instances.values()) for (const eff of slot.effects) if (eff?.cleanup) eff.cleanup();
+    instances.clear(); timers.clear();
+  }
+}));
 })().catch(error => { console.error(error); process.exitCode = 1; });
