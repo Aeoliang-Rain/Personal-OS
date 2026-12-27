@@ -21,7 +21,7 @@ function loadTs(filename) {
 const load = name => loadTs(path.join(__dirname, '../lib/', name + '.ts'));
 const { routeConversationIntent } = load('agent/intent-router');
 const { taskOperations, refersToCurrentTask } = load('agent/task-intent');
-const { readCaptureDraft, taskDuplicates, queryTasks } = load('agent/service/task-capture');
+const { deadlineLabel, readCaptureDraft, taskDuplicates, queryTasks } = load('agent/service/task-capture');
 const { readTaskDeadline } = load('agent/service/planning-dialogue');
 const { runPlanningAgent } = load('agent/service/planning-service');
 const { createDesktopContextReader } = load('agent/service/desktop-context-reader');
@@ -151,4 +151,56 @@ void test('existing SQLite task save rolls back on failure; no Calendar or Propo
     assert.equal(result.status, 'proposal', JSON.stringify(result)); assert.equal(result.input.taskId, task.id);
     assert.deepEqual(schema(), beforeSchema); assert.equal(store.db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
   } finally { store.close(); }
+});
+void test('empty or punctuation-only course names never match tasks or break valid disambiguation', () => {
+  const noisy = [{ key: 'empty', name: '' }, { key: 'spaces', name: '   ' }, { key: 'dash', name: '---' }];
+  for (const single of noisy) {
+    const personal = readCaptureDraft('记一下，买打印纸', at, [single]);
+    assert.equal(personal.courseKey, '', single.key);
+    assert.equal(personal.source, '个人任务', single.key);
+  }
+  const matched = readCaptureDraft(capture, at, [...courses, ...noisy]);
+  assert.equal(matched.courseKey, 'semi');
+  assert.equal(matched.source, '半导体物理');
+});
+void test('single-character normalized course names avoid unrelated substring matches while preserving exact and C++ token matches', () => {
+  const shortCourses = [{ key: 'c-lang', name: 'C' }, { key: 'cpp', name: 'C++' }, { key: 'r-lang', name: 'R' }];
+  assert.equal(readCaptureDraft('记一下，Computer Networks homework', at, [{ key: 'cpp', name: 'C++' }]).courseKey, '');
+  assert.equal(readCaptureDraft('记一下，Computer Networks homework', at, [{ key: 'c-lang', name: 'C' }]).courseKey, '');
+  assert.equal(readCaptureDraft('记一下，Report', at, [{ key: 'r-lang', name: 'R' }]).courseKey, '');
+  assert.equal(readCaptureDraft('记一下，Computer Networks homework', at, shortCourses).courseKey, '');
+  assert.equal(readCaptureDraft('记一下，Report', at, shortCourses).courseKey, '');
+  assert.equal(
+    readCaptureDraft('记一下，Computer Networks homework', at, [...shortCourses, { key: 'cn', name: 'Computer Networks' }]).courseKey,
+    'cn',
+  );
+  assert.equal(readCaptureDraft('记一下，R', at, shortCourses).courseKey, 'r-lang');
+  assert.equal(readCaptureDraft('记一下，C', at, shortCourses).courseKey, 'c-lang');
+  assert.equal(readCaptureDraft('记一下，C++', at, shortCourses).courseKey, 'cpp');
+  assert.equal(readCaptureDraft('记一下，C++作业', at, shortCourses).courseKey, 'cpp');
+  assert.equal(readCaptureDraft('记一下，C++ homework', at, shortCourses).courseKey, 'cpp');
+  assert.equal(readCaptureDraft('记一下，AC++作业', at, shortCourses).courseKey, '');
+  assert.equal(readCaptureDraft('记一下，C+++实验', at, shortCourses).courseKey, '');
+});
+void test('deadlineLabel and queryTasks handle malformed or out-of-range dueAt without throwing RangeError', () => {
+  assert.equal(deadlineLabel(null), '未设置截止日期');
+  assert.equal(deadlineLabel(undefined), '未设置截止日期');
+  assert.equal(deadlineLabel(''), '未设置截止日期');
+  assert.equal(deadlineLabel('2026-10-29T15:59:59.000Z'), '2026-10-29 23:59（北京时间）');
+  assert.equal(deadlineLabel('0001-01-01T00:00:00.000Z'), '0001-01-01 08:00（北京时间）');
+  assert.equal(deadlineLabel('9999-12-31T15:59:59.000Z'), '9999-12-31 23:59（北京时间）');
+  for (const malformed of [
+    'not-a-date',
+    '10000-01-01T00:00:00.000Z',
+    '+010000-01-01T00:00:00.000Z',
+    '9999-12-31T20:00:00.000Z',
+    '0000-01-01T00:00:00.000Z',
+    '-000001-01-01T00:00:00.000Z',
+    '+275760-09-13T00:00:00.000Z',
+  ]) {
+    assert.equal(deadlineLabel(malformed), '截止时间无效', malformed);
+    const reply = queryTasks('半导体物理作业什么时候交？', [{ ...task, dueAt: malformed }]);
+    assert.match(reply, /截止时间无效/, malformed);
+  }
+  assert.match(queryTasks('半导体物理作业什么时候交？', [{ ...task, dueAt: '' }]), /未设置截止日期/);
 });
