@@ -52,6 +52,70 @@ void test('PPTX preserves presentation order instead of slide filename order', (
   assert.equal(content.status, 'completed', JSON.stringify(manager.getStatus(file.hash)));
   assert.equal(content.pageCount, 2); assert.equal(content.pages[0].text, '第一张：能带理论'); assert.equal(content.pages[1].text, '第二张：总结');
 }));
+void test('DOCX deduplicates AlternateContent fallback and nested text-box paragraphs', () => fixture(async ({ manager, add }) => {
+  const docx = officeZip({
+    'word/document.xml': [
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+      ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"',
+      ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"',
+      ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"',
+      ' xmlns:v="urn:schemas-microsoft-com:vml"><w:body>',
+      '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>正文段落</w:t></w:r><w:r><mc:AlternateContent>',
+      '<mc:Choice Requires="wps"><w:drawing><wps:wsp><wps:txbx><w:txbxContent>',
+      '<w:p><w:r><w:t>文本框内容</w:t></w:r></w:p><w:p><w:r><w:t>文本框第二段</w:t></w:r></w:p>',
+      '</w:txbxContent></wps:txbx></wps:wsp></w:drawing></mc:Choice>',
+      '<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>',
+      '<w:p><w:r><w:t>文本框内容</w:t></w:r></w:p><w:p><w:r><w:t>文本框第二段</w:t></w:r></w:p>',
+      '</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>',
+      '</mc:AlternateContent></w:r></w:p>',
+      '<w:p><w:r><w:t>行内：</w:t></w:r><mc:AlternateContent>',
+      '<mc:Choice Requires="w14"><w:r><w:t>新版公式</w:t></w:r></mc:Choice>',
+      '<mc:Fallback><w:r><w:t>旧版公式</w:t></w:r></mc:Fallback>',
+      '</mc:AlternateContent></w:p>',
+      '<w:p><w:r><w:t>仅回退宿主</w:t></w:r><w:r><mc:AlternateContent><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>',
+      '<w:p><w:r><w:t>仅回退文本框</w:t></w:r></w:p>',
+      '</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>',
+      '<w:p><w:r><w:t>图表宿主</w:t></w:r><w:r><w:drawing><a:txBody><a:p><a:r><a:t>嵌套图形段</a:t></a:r></a:p></a:txBody></w:drawing></w:r></w:p>',
+      '</w:body></w:document>',
+    ].join(''),
+  });
+  const file = await add('textbox.docx', docx), content = await parsed(manager, file);
+  assert.equal(content.status, 'completed', JSON.stringify(manager.getStatus(file.hash)));
+  assert.equal(content.title, '正文段落');
+  assert.equal(content.pages[0].text, '正文段落\n文本框内容\n文本框第二段\n行内：新版公式\n仅回退宿主\n仅回退文本框\n图表宿主\n嵌套图形段');
+  assert.equal(content.pages[0].text.split('文本框内容').length - 1, 1);
+}));
+void test('PPTX deduplicates AlternateContent Choice/Fallback and preserves Fallback-only slides', () => fixture(async ({ manager, add }) => {
+  const slideXml = body => `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><p:cSld><p:spTree>${body}</p:spTree></p:cSld></p:sld>`;
+  const pptx = officeZip({
+    'ppt/presentation.xml': '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/><Relationship Id="rId3" Target="slides/slide3.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': slideXml([
+      '<mc:AlternateContent>',
+      '<mc:Choice Requires="p14"><p:sp><p:txBody><a:p><a:r><a:t>首选图形文本</a:t></a:r></a:p></p:txBody></p:sp></mc:Choice>',
+      '<mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>首选图形文本</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback>',
+      '</mc:AlternateContent>',
+      '<p:sp><p:txBody><a:p><a:r><a:t>前缀：</a:t></a:r><mc:AlternateContent>',
+      '<mc:Choice Requires="a14"><a:r><a:t>行内首选</a:t></a:r></mc:Choice>',
+      '<mc:Fallback><a:r><a:t>行内回退</a:t></a:r></mc:Fallback>',
+      '</mc:AlternateContent></a:p></p:txBody></p:sp>',
+      '<mc:AlternateContent>',
+      '<mc:Choice Requires="p16"><p:sp><p:txBody><a:p><a:r><a:t>版本二</a:t></a:r></a:p></p:txBody></p:sp></mc:Choice>',
+      '<mc:Choice Requires="p14"><p:sp><p:txBody><a:p><a:r><a:t>版本一</a:t></a:r></a:p></p:txBody></p:sp></mc:Choice>',
+      '<mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>旧版回退</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback>',
+      '</mc:AlternateContent>',
+    ].join('')),
+    'ppt/slides/slide2.xml': slideXml('<mc:AlternateContent><mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>仅回退幻灯片</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent>'),
+    'ppt/slides/slide3.xml': slideXml('<p:sp><p:txBody><a:p><a:r><a:t>行内：</a:t></a:r><mc:AlternateContent><mc:Fallback><a:r><a:t>仅回退行内</a:t></a:r></mc:Fallback></mc:AlternateContent></a:p></p:txBody></p:sp>'),
+  });
+  const file = await add('alt.pptx', pptx), content = await parsed(manager, file);
+  assert.equal(content.status, 'completed', JSON.stringify(manager.getStatus(file.hash)));
+  assert.equal(content.pageCount, 3);
+  assert.equal(content.pages[0].text, '首选图形文本\n前缀：行内首选\n版本二');
+  assert.equal(content.pages[0].text.split('首选图形文本').length - 1, 1);
+  assert.equal(content.pages[1].text, '仅回退幻灯片');
+  assert.equal(content.pages[2].text, '行内：仅回退行内');
+}));
 void test('TXT and MD preserve Unicode text; UTF-16 BOM is supported', () => fixture(async ({ manager, add }) => {
   for (const [name, bytes, expected, type] of [
     ['notes.txt', Buffer.from('中文\r\n正文'), '中文\r\n正文', 'txt'],
