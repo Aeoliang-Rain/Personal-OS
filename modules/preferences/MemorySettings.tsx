@@ -8,6 +8,8 @@ import { createMemoryClient, type MemoryDesktopApi } from './memory-client';
 import { validateCreateMemory } from './memory-validation';
 import type { CreateMemoryInput, MemoryCategory, MemoryRecord, MemorySnapshot, MemoryVersion } from './types';
 
+import { usageLabel } from './usage-label';
+
 const categories: Record<MemoryCategory, string> = {
   schedule_preference: '日程偏好', task_preference: '任务偏好', interaction_preference: '交互偏好',
 };
@@ -137,7 +139,7 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
       <div className="memory-list">{snapshot.memories.map(record => <article className="memory-item" aria-label={categories[record.category]} key={record.id}>
         <div className="memory-item-heading"><h4>{categories[record.category]}</h4><span className={record.enabled ? 'memory-state' : 'memory-state disabled'}>{record.enabled ? '已启用' : '已禁用'}</span></div>
         <code>{record.key}</code><p className="memory-value">{displayValue(record)}</p>
-        <small className="memory-usage">{record.category === 'schedule_preference' ? '总开关与此条偏好均启用时，可补充未指定的规划时段。' : '已保存；当前规划暂不使用此类偏好。'}</small>
+        <small className="memory-usage">{usageLabel(record, snapshot.enabled)}</small>
         <dl><div><dt>来源</dt><dd>用户确认 · {record.source}</dd></div><div><dt>更新时间</dt><dd><time dateTime={record.updatedAt}>{new Date(record.updatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}</time></dd></div></dl>
         <div className="memory-item-actions"><Button type="button" size="sm" variant="outline" disabled={busy || editing} onClick={() => { setError(''); setNotice(''); setEditor(draft(snapshot, record)); }}>编辑</Button>
           <Button type="button" size="sm" variant="outline" disabled={busy || editing} onClick={() => { setError(''); setNotice(''); setConfirmation({ kind: record.enabled ? 'disable' : 'enable', record, version: version(snapshot) }); }}>{record.enabled ? '禁用' : '启用'}</Button>
