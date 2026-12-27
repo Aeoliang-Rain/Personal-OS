@@ -9,7 +9,7 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
 const { parseWeekList, parseDay, parsePeriodRange, DEFAULT_PERIOD_MAP, buildImportPreview } = require('./course-import/domain.mjs');
 const { courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
 const { parseTable, spatialTable } = require('./course-import/tables.cjs');
-const { csvRows, decodeCsv, parserAdapters } = require('./course-import/parsers.cjs');
+const { csvRows, decodeCsv, parserAdapters, parseFile } = require('./course-import/parsers.cjs');
 const { registerCourseImport, courseImportRuntimeDir } = require('./course-import/bridge.cjs');
 
 function loadTs(file) {
@@ -98,8 +98,35 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   assert.equal(parsedSpatialGrid.rows.length, 2);
   assert.equal(parsedSpatialGrid.rows[1].startPeriod, 3); assert.equal(parsedSpatialGrid.rows[1].endPeriod, 5);
   assert.deepEqual(csvRows('Course;Day;Period\r\n"Course;\nTwo";1;1-2'), [['Course', 'Day', 'Period'], ['Course;\nTwo', '1', '1-2']]);
+  assert.deepEqual(csvRows('\uFEFF课程,星期,节次\r高等数学,星期一,1-2\r"线性代数 ""A""",星期三,3-4\r'), [
+    ['课程', '星期', '节次'],
+    ['高等数学', '星期一', '1-2'],
+    ['线性代数 "A"', '星期三', '3-4'],
+  ]);
+  assert.deepEqual(csvRows('A,B\rC,D\rE,F'), [['A', 'B'], ['C', 'D'], ['E', 'F']]);
+  assert.deepEqual(csvRows('A,B\r\nC,D\r\nE,F\r\n'), [['A', 'B'], ['C', 'D'], ['E', 'F']]);
+  assert.deepEqual(csvRows('A,B\nC,D\nE,F\n'), [['A', 'B'], ['C', 'D'], ['E', 'F']]);
+  assert.deepEqual(csvRows('A,B\rC,D\r\nE,F\nG,H'), [['A', 'B'], ['C', 'D'], ['E', 'F'], ['G', 'H']]);
+  assert.deepEqual(csvRows('A,B\r\rC,D'), [['A', 'B'], [''], ['C', 'D']]);
+  assert.deepEqual(csvRows('A,B\r\n\r\nC,D'), [['A', 'B'], [''], ['C', 'D']]);
+  assert.deepEqual(csvRows('A,B\n\nC,D'), [['A', 'B'], [''], ['C', 'D']]);
+  assert.deepEqual(csvRows('Course;Day;Note\r"Course\rTwo";1;"line1\r\nline2"\r"Course ""Three""";2;"keep\r"\r'), [
+    ['Course', 'Day', 'Note'],
+    ['Course\rTwo', '1', 'line1\r\nline2'],
+    ['Course "Three"', '2', 'keep\r'],
+  ]);
+  assert.deepEqual(csvRows('Course,Day,Note\r\n"Course\r\nTwo",1,"tail\r"\r\n"Course\rThree",2,"end\r"'), [
+    ['Course', 'Day', 'Note'],
+    ['Course\r\nTwo', '1', 'tail\r'],
+    ['Course\rThree', '2', 'end\r'],
+  ]);
+  assert.deepEqual(
+    csvRows(['H1;H2', 'r1;v1', 'r2;v2', 'r3;v3', 'r4;v4', 'r5;v5', 'r6;v6', 'r7;v7', 'r8;a,b,c,d,e,f,g,h,i,j,k'].join('\r')).slice(0, 2),
+    [['H1', 'H2'], ['r1', 'v1']],
+  );
+  assert.throws(() => csvRows('A,B\r"unclosed,1'), /引号未闭合/);
   assert.equal(decodeCsv(Buffer.from('\ufeff课程,周次', 'utf16le')), '课程,周次');
-  pass('merged field cells, multiple meetings, multi-period specs and classroom changes; quoted multiline CSV and UTF-16 BOM');
+  pass('merged field cells, multiple meetings, multi-period specs and classroom changes; CR/CRLF/LF and quoted multiline CSV and UTF-16 BOM');
 
   const spatialTokens = (rows, xs) => rows.flatMap(([y, cells]) => cells.flatMap((text, col) => text ? [{ text, x: xs[col], y, h: 12, w: 60 }] : []));
   const cnFieldTable = spatialTable(spatialTokens([
@@ -265,6 +292,54 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
 
   const output = path.resolve(__dirname, '../work/course-import'); fs.mkdirSync(output, { recursive: true });
   const fixture = fs.mkdtempSync(path.join(output, 'core-')), database = path.join(fixture, 'data.sqlite');
+  const crCsvPath = path.join(fixture, 'cr-only.csv');
+  fs.writeFileSync(
+    crCsvPath,
+    '\uFEFF课程,教师,星期,节次,教室,周次,备注\r"高等数学 ""A""",张老师,星期一,1-2,A101,1-8,"第一行\r第二行"\r线性代数,李老师,星期三,3-4,B202,2-10,"含回车\r\n换行"\r',
+    'utf8',
+  );
+  const crParsed = await parseFile(crCsvPath);
+  assert.equal(crParsed.pages[0].layout, '字段表');
+  assert.equal(crParsed.rows.length, 2);
+  assert.equal(crParsed.rows[0].name, '高等数学 "A"');
+  assert.equal(crParsed.rows[0].day, 1);
+  assert.equal(crParsed.rows[0].startPeriod, 1);
+  assert.equal(crParsed.rows[0].endPeriod, 2);
+  assert.equal(crParsed.rows[0].location, 'A101');
+  assert.equal(crParsed.rows[0].weeksText, '1-8');
+  assert.equal(crParsed.rows[1].name, '线性代数');
+  assert.equal(crParsed.rows[1].day, 3);
+  assert.equal(crParsed.rows[1].startPeriod, 3);
+  assert.equal(crParsed.rows[1].endPeriod, 4);
+  assert.equal(buildImportPreview(empty, request(crParsed.rows)).valid, true);
+
+  const crlfCsvPath = path.join(fixture, 'crlf-grid.csv');
+  fs.writeFileSync(
+    crlfCsvPath,
+    '节次,星期一,星期三\r\n1-2,"概率论\r\n王老师\r\nC303\r\n1-12周",\r\n3-4,,"离散数学\r\n赵老师\r\nD404\r\n1-16周"\r\n',
+    'utf8',
+  );
+  const crlfParsed = await parseFile(crlfCsvPath);
+  assert.equal(crlfParsed.pages[0].layout, '周网格');
+  assert.equal(crlfParsed.rows.length, 2);
+  assert.equal(crlfParsed.rows[0].name, '概率论');
+  assert.equal(crlfParsed.rows[0].day, 1);
+  assert.equal(crlfParsed.rows[1].name, '离散数学');
+  assert.equal(crlfParsed.rows[1].day, 3);
+  assert.equal(buildImportPreview(empty, request(crlfParsed.rows)).valid, true);
+
+  const lfCsvPath = path.join(fixture, 'lf-table.csv');
+  fs.writeFileSync(
+    lfCsvPath,
+    '课程,教师,星期,节次,教室,周次\n大学物理,陈老师,星期二,5-6,E505,1-14\n数据结构,周老师,星期四,7-8,F606,1-16\n',
+    'utf8',
+  );
+  const lfParsed = await parseFile(lfCsvPath);
+  assert.equal(lfParsed.pages[0].layout, '字段表');
+  assert.equal(lfParsed.rows.length, 2);
+  assert.equal(buildImportPreview(empty, request(lfParsed.rows)).valid, true);
+  pass('end-to-end parseFile and buildImportPreview handle CR-only, CRLF, LF, and quoted multiline CSV files');
+
   let store = await new PersonalOsStore(database).open(path.join(fixture, 'missing.json'), {});
   try {
     assert.deepEqual(store.readState().courses, [], 'new installation is empty');
