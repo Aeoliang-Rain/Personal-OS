@@ -47,14 +47,95 @@ export function estimateFromFoodReference(text: string): NutritionEstimate | nul
   return { calories: Math.round(total.calories), protein: Math.round(total.protein * 10) / 10, carbs: Math.round(total.carbs * 10) / 10, fat: Math.round(total.fat * 10) / 10 };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function tryParsePlainObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function findBalancedObjectEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function extractNutritionCandidates(raw: string): Record<string, unknown>[] {
+  const trimmed = raw.trim();
+  const unwrapped = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const direct = tryParsePlainObject(unwrapped);
+  if (direct) return [direct];
+
+  const candidates: Record<string, unknown>[] = [];
+  for (let start = unwrapped.indexOf('{'); start !== -1;) {
+    const end = findBalancedObjectEnd(unwrapped, start);
+    if (end !== -1) {
+      const parsed = tryParsePlainObject(unwrapped.slice(start, end + 1));
+      if (parsed) {
+        candidates.push(parsed);
+        start = unwrapped.indexOf('{', end + 1);
+        continue;
+      }
+    }
+    start = unwrapped.indexOf('{', start + 1);
+  }
+  return candidates;
+}
+
+function parseStrictNutrientValue(raw: unknown): number | null {
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || raw.trim() === '')) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? (value === 0 ? 0 : value) : null;
+}
+
 export function parseNutritionEstimate(raw: string): NutritionEstimate {
-  const json = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').match(/\{[\s\S]*\}/)?.[0];
-  if (!json) throw new Error('AI 没有返回可读取的营养数据');
-  const input = JSON.parse(json);
-  const parsed = Object.fromEntries(['calories', 'protein', 'carbs', 'fat'].map((key) => [key, input[key] === null || input[key] === '' || input[key] === undefined ? NaN : Number(input[key])])) as Partial<NutritionEstimate>;
-  const values = [parsed.calories, parsed.protein, parsed.carbs, parsed.fat];
-  if (!values.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0)) throw new Error('AI 返回的营养数据不完整');
-  return { calories: Math.min(5000, Math.round(parsed.calories!)), protein: Math.min(500, Math.round(parsed.protein! * 10) / 10), carbs: Math.min(1000, Math.round(parsed.carbs! * 10) / 10), fat: Math.min(500, Math.round(parsed.fat! * 10) / 10) };
+  const candidates = extractNutritionCandidates(raw);
+  if (candidates.length === 0) throw new Error('AI 没有返回可读取的营养数据');
+
+  for (const input of candidates) {
+    const calories = parseStrictNutrientValue(input.calories);
+    const protein = parseStrictNutrientValue(input.protein);
+    const carbs = parseStrictNutrientValue(input.carbs);
+    const fat = parseStrictNutrientValue(input.fat);
+    if (calories !== null && protein !== null && carbs !== null && fat !== null) {
+      return {
+        calories: Math.min(5000, Math.round(calories)),
+        protein: Math.min(500, Math.round(protein * 10) / 10),
+        carbs: Math.min(1000, Math.round(carbs * 10) / 10),
+        fat: Math.min(500, Math.round(fat * 10) / 10),
+      };
+    }
+  }
+
+  throw new Error('AI 返回的营养数据不完整');
 }
 
 
