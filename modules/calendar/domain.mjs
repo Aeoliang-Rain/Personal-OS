@@ -52,12 +52,52 @@ export function effectiveCourses(courses, annotations = []) {
   return courseOccurrences(courses).filter((item) => !holidayForCourse(annotations, item.date, item.courseId));
 }
 
+const COURSES_IMMUTABLE_ERROR = '课程记录保持固定；请通过假期标注调整当天的出席安排';
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (Object.prototype.toString.call(value) !== '[object Object]') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+function isCourseRecord(value) {
+  return isPlainObject(value) && typeof value.id === 'string';
+}
+
+function canonicalCourseValue(value, seen = new Set()) {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  const type = typeof value;
+  if (type === 'boolean' || type === 'string') return JSON.stringify(value);
+  if (type === 'number') return Number.isFinite(value) ? JSON.stringify(value) : `number:${String(value)}`;
+  if (type !== 'object' || seen.has(value)) throw new Error(COURSES_IMMUTABLE_ERROR);
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const items = [];
+      for (let i = 0; i < value.length; i += 1) items.push(Object.hasOwn(value, i) ? canonicalCourseValue(value[i], seen) : 'hole');
+      return `[${items.join(',')}]`;
+    }
+    if (!isPlainObject(value)) throw new Error(COURSES_IMMUTABLE_ERROR);
+    return `{${Object.keys(value).sort(compareText).map((key) => `${JSON.stringify(key)}:${canonicalCourseValue(value[key], seen)}`).join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 export function assertCoursesUnchanged(previous, next) {
   if (!Array.isArray(next)) throw new Error('课程数据格式无效');
   // One-time initialization only. Afterwards even direct IPC/import cannot alter rules.
-  if (previous === null || previous === undefined) return;
-  const stable = (value) => JSON.stringify(value, Object.keys(value).sort());
-  if (!Array.isArray(previous) || previous.length !== next.length || previous.some((course) => !next.some((item) => item.id === course.id && stable(course) === stable(item)))) throw new Error('课程记录保持固定；请通过假期标注调整当天的出席安排');
+  if (previous === null || previous === undefined) {
+    if (!next.every(isCourseRecord)) throw new Error('课程数据格式无效');
+    return;
+  }
+  if (!Array.isArray(previous) || previous.length !== next.length || !previous.every(isCourseRecord) || !next.every(isCourseRecord)) throw new Error(COURSES_IMMUTABLE_ERROR);
+  const previousSignatures = previous.map((course) => canonicalCourseValue(course)).sort(compareText);
+  const nextSignatures = next.map((course) => canonicalCourseValue(course)).sort(compareText);
+  if (previousSignatures.some((signature, index) => signature !== nextSignatures[index])) throw new Error(COURSES_IMMUTABLE_ERROR);
 }
 
 export function normalizeActions(actions) {

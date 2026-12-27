@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
 const { parseWeekList, parseDay, DEFAULT_PERIOD_MAP, buildImportPreview } = require('./course-import/domain.mjs');
-const { courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
+const { assertCoursesUnchanged, courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
 const { parseTable } = require('./course-import/tables.cjs');
 const { csvRows, decodeCsv } = require('./course-import/parsers.cjs');
 const { registerCourseImport } = require('./course-import/bridge.cjs');
@@ -53,6 +53,39 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   assert.equal(nextSemester.changes.length, 1);
   pass('original-file fingerprint prevents reimport after manual OCR correction; reusing a timetable in another semester is allowed');
 
+  const isImmutableError = error => error instanceof Error && !(error instanceof TypeError) && !(error instanceof RangeError) && /课程记录保持固定/.test(error.message);
+  const reverseKeys = value => Array.isArray(value) ? value.map(reverseKeys)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).reverse().map(key => [key, reverseKeys(value[key])])) : value;
+  const provenancePreview = buildImportPreview(empty, request([
+    row('prov-a', { source: { file: 'schedule.xlsx', sheet: 'Sheet1', page: 1, row: 2, contentHash: 'a'.repeat(64), recordKey: '0:0' }, confidence: 0.9 }),
+    row('prov-b', { day: 3, location: 'B202', source: { file: 'schedule.xlsx', sheet: 'Sheet2', page: 2, row: 3, contentHash: 'c'.repeat(64), recordKey: '1:0' }, confidence: 0.8 }),
+  ]));
+  const [provA, provB] = provenancePreview.courses;
+  assert.doesNotThrow(() => assertCoursesUnchanged([provA], [reverseKeys(provA)]));
+  assert.doesNotThrow(() => assertCoursesUnchanged([provA, provB], [reverseKeys(provB), reverseKeys(provA)]));
+  for (const patch of [
+    { file: 'tampered.xlsx' }, { sheet: 'TamperedSheet' }, { page: 9 }, { row: 99 },
+    { confidence: 0.1 }, { contentHash: 'b'.repeat(64) }, { recordKey: '0:9' },
+    { extra: 'injected' }, { extra: undefined }, { page: undefined },
+  ]) {
+    assert.throws(() => assertCoursesUnchanged([provA], [{ ...provA, importSource: { ...provA.importSource, ...patch } }]), isImmutableError);
+  }
+  const { contentHash: _omittedHash, ...withoutHash } = provA.importSource;
+  assert.throws(() => assertCoursesUnchanged([provA], [{ ...provA, importSource: withoutHash }]), isImmutableError);
+  assert.throws(() => assertCoursesUnchanged([{ ...provA, activeWeeks: [1, null] }], [{ ...provA, activeWeeks: [1, undefined] }]), isImmutableError);
+  assert.throws(() => assertCoursesUnchanged([provA, provA], [provA, provB]), isImmutableError);
+  for (const invalid of [[null], [undefined], [42], ['import-prov-a'], [true], [[]], [new Date('2027-01-04T00:00:00Z')], [{ name: 'No id' }], [{ id: 123 }]]) {
+    assert.throws(() => assertCoursesUnchanged([provA], invalid), isImmutableError);
+  }
+  assert.throws(() => assertCoursesUnchanged([provA, provB], [null, provA]), isImmutableError);
+  const cyclic = structuredClone(provA); cyclic.importSource.self = cyclic;
+  assert.throws(() => assertCoursesUnchanged([provA], [cyclic]), isImmutableError);
+  assert.doesNotThrow(() => assertCoursesUnchanged(null, [provA]));
+  assert.doesNotThrow(() => assertCoursesUnchanged(undefined, []));
+  assert.throws(() => assertCoursesUnchanged([provA], null), /课程数据格式无效/);
+  assert.throws(() => assertCoursesUnchanged(null, [null]), /课程数据格式无效/);
+  pass('assertCoursesUnchanged checks nested importSource provenance, preserves key-order invariance, and rejects null/undefined/primitive/cyclic entries with domain error');
+
   const output = path.resolve(__dirname, '../work/course-import'); fs.mkdirSync(output, { recursive: true });
   const fixture = fs.mkdtempSync(path.join(output, 'core-')), database = path.join(fixture, 'data.sqlite');
   let store = await new PersonalOsStore(database).open(path.join(fixture, 'missing.json'), {});
@@ -87,6 +120,12 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
     assert.deepEqual(store.readState().tasks, links.tasks); assert.deepEqual(store.readState().materialCollections, links.materialCollections);
     assert.equal(buildImportPreview({ ...empty, courses: [{ ...oldCourse, code: '' }], tasks: [{ courseKey: oldCourse.name }] }, request([row('guard', { name: 'Unsafe rename', updateTargetId: oldCourse.id })], 'update')).valid, false);
     assert.throws(() => store.savePatch({ courses: [] }), /课程记录保持固定/);
+    const savedCourses = store.readState().courses, revBeforeGuard = store.getRevision();
+    assert.throws(() => store.savePatch({ courses: [{ ...savedCourses[0], importSource: { ...savedCourses[0].importSource, file: 'tampered.csv' } }, savedCourses[1]] }), isImmutableError);
+    assert.throws(() => store.savePatch({ courses: [null, savedCourses[1]] }), isImmutableError);
+    assert.equal(store.getRevision(), revBeforeGuard);
+    assert.deepEqual(store.readState().courses, savedCourses);
+    assert.doesNotThrow(() => store.savePatch({ courses: savedCourses.map(reverseKeys) }));
     pass('merge consolidates teaching weeks; explicit update preserves IDs and codes; task/library bindings and generic write guard preserved');
 
     const conflict = store.previewCourseImport(request([row('collision', { day: 5, name: 'Conflicting course' })]));

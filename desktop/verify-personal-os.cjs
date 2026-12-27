@@ -45,6 +45,13 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
     store.savePatch({ events: [...applied.events, { ...legacy.events[0], id: 'event-3', startTime: '14:00', endTime: '15:00' }] });
     assert.throws(() => store.applyProposal(stale.id, new Date('2026-09-23T01:00:00Z')), /已变化/);
     assert.throws(() => store.savePatch({ courses: [] }), /课程记录保持固定/);
+    const isImmutableError = (error) => error instanceof Error && !(error instanceof TypeError) && /课程记录保持固定/.test(error.message);
+    const revBeforeInvalidCourses = store.getRevision();
+    for (const invalidCourses of [[null], [undefined], [42], ['course-1']]) {
+      assert.throws(() => store.savePatch({ courses: invalidCourses }), isImmutableError);
+    }
+    assert.equal(store.getRevision(), revBeforeInvalidCourses);
+    assert.equal(store.readState().courses[0].id, 'course-1');
     const courseConflict = store.createProposal([{ type: 'upsert', title: '不能覆盖课程', date: '2026-09-23', startTime: '10:00', endTime: '11:00' }], null, new Date('2026-09-23T00:00:00Z'));
     assert.throws(() => store.applyProposal(courseConflict.id, new Date('2026-09-23T01:00:00Z')), /冲突|重叠/);
 
