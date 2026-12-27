@@ -4,15 +4,16 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
+const { validateEventWrites } = require('./calendar-domain.mjs');
 const { createAgendaOwner } = require('../application/workflows/main/agenda-owner.cjs');
 
 const dir = path.resolve(__dirname, '../work/agenda-tests');
 const task = { id: 'fixture-task', title: '测试作业', note: '', source: '课程作业', dueAt: null, status: 'in_progress' };
 const event = { id: 'fixture-event', taskId: task.id, title: '测试日程', date: '2090-12-03', startTime: '11:30', endTime: '12:30' };
-async function fixture(run) {
+async function fixture(run, defaults = { courses: [] }) {
   await fs.mkdir(dir, { recursive: true });
   const root = await fs.mkdtemp(path.join(dir, 'profile-'));
-  const store = await new PersonalOsStore(path.join(root, 'personal.sqlite')).open(path.join(root, 'missing.json'), { courses: [] });
+  const store = await new PersonalOsStore(path.join(root, 'personal.sqlite')).open(path.join(root, 'missing.json'), defaults);
   const generation = randomUUID();
   const owner = createAgendaOwner(generation);
   const command = (scope, patch, extra) => ({
@@ -151,3 +152,73 @@ void test('Nutrition checks exact clock boundaries before commit and replay', t 
   assert.throws(() => execute(request), /COMMAND_EXPIRED/);
   assert.deepEqual(store.readState().meals, request.patch.meals);
 }));
+
+void test('Calendar rejects uncompleting a future event into an active overlap while preserving valid edits', () => {
+  const fixedCourse = {
+    id: 'course-fixed', name: '固定物理课', semesterStart: '2090-12-01',
+    day: 3, row: 1, span: 1, time: '08:30–10:05', activeWeeks: [1],
+  };
+  return fixture(({ store, command, execute }) => {
+    const first = { id: 'event-a', title: '复习 A', date: '2090-12-03', startTime: '11:30', endTime: '12:30' };
+    const second = { id: 'event-b', title: '讨论 B', date: '2090-12-03', startTime: '11:30', endTime: '12:30' };
+    execute(command('calendar', { events: [first] }));
+    execute(command('calendar', { events: [{ ...first, completed: true }] }));
+    execute(command('calendar', { events: [{ ...first, completed: true }, second] }));
+
+    const beforeUncomplete = store.readState();
+    assert.throws(() => execute(command('calendar', { events: [{ ...first, completed: false }, second] })), /冲突/);
+    assert.deepEqual(store.readState(), beforeUncomplete);
+
+    const swapped = execute(command('calendar', { events: [{ ...first, completed: false }, { ...second, completed: true, isRest: true }] })).state;
+    assert.equal(swapped.events.find(item => item.id === first.id).completed, false);
+    assert.equal(swapped.events.find(item => item.id === second.id).completed, true);
+    assert.throws(() => execute(command('calendar', { events: [{ ...first, completed: false }, { ...second, completed: false, isRest: true }] })), /冲突/);
+
+    const now = new Date();
+    const holidayProposal = store.createProposal([{ type: 'holiday', title: '合成调休', date: '2090-12-03', endDate: '2090-12-03', startTime: '', endTime: '' }], null, now);
+    const holidayId = store.applyProposal(holidayProposal.id, now).annotations[0].id;
+    const duringCourse = { id: 'event-c', title: '假期安排', date: '2090-12-03', startTime: '09:00', endTime: '09:45' };
+    execute(command('calendar', { events: [duringCourse] }));
+    execute(command('calendar', { events: [{ ...duringCourse, completed: true }] }));
+    assert.equal(execute(command('calendar', { events: [{ ...duringCourse, completed: false }] })).state.events[0].completed, false);
+    execute(command('calendar', { events: [{ ...duringCourse, completed: true }] }));
+
+    const revokeProposal = store.createProposal([{ type: 'remove_holiday', id: holidayId, title: '合成调休' }], null, now);
+    store.applyProposal(revokeProposal.id, now);
+    const beforeCourseUncomplete = store.readState();
+    assert.throws(() => execute(command('calendar', { events: [{ ...duringCourse, completed: false }] })), /冲突/);
+    assert.deepEqual(store.readState(), beforeCourseUncomplete);
+
+    const confirmedProposal = store.createProposal([{ type: 'upsert', title: '已确认重叠组会', date: '2090-12-03', endDate: '2090-12-03', startTime: '09:00', endTime: '09:45' }], null, now);
+    const preview = store.previewProposal(confirmedProposal.id, now);
+    assert.equal(preview.conflicts.length, 1);
+    const confirmedEvent = store.applyProposal(confirmedProposal.id, now, undefined, {
+      proposalId: preview.proposalId, baseRevision: preview.baseRevision, selectionKey: preview.selectionKey, conflictKeys: preview.conflicts.map(item => item.key),
+    }).changes[0];
+    const currentEvents = store.readState().events;
+    const renamed = execute(command('calendar', {
+      events: currentEvents.map(item => item.id === confirmedEvent.id ? { ...item, title: '已确认重叠组会（改名）', note: '保留重叠' } : item),
+    })).state;
+    assert.equal(renamed.events.find(item => item.id === confirmedEvent.id).title, '已确认重叠组会（改名）');
+    execute(command('calendar', {
+      events: renamed.events.map(item => item.id === confirmedEvent.id ? { ...item, completed: true } : item),
+    }));
+    const afterConfirmCompleted = store.readState();
+    assert.throws(() => execute(command('calendar', {
+      events: afterConfirmCompleted.events.map(item => item.id === confirmedEvent.id ? { ...item, completed: false } : item),
+    })), /冲突/);
+    assert.deepEqual(store.readState(), afterConfirmCompleted);
+
+    const refNow = new Date('2026-10-18T08:00:00+08:00');
+    const pastA = { id: 'past-a', title: '历史 A', date: '2026-10-17', startTime: '09:00', endTime: '10:00', completed: true };
+    const pastB = { id: 'past-b', title: '历史 B', date: '2026-10-17', startTime: '09:30', endTime: '10:30', completed: false };
+    assert.doesNotThrow(() => validateEventWrites([{ ...pastA, completed: false }, pastB], [pastA, pastB], [fixedCourse], [], refNow));
+
+    const futureA = { id: 'future-a', title: '未来 A', date: '2026-10-19', startTime: '10:00', endTime: '11:00', completed: true };
+    const futureB = { id: 'future-b', title: '未来 B', date: '2026-10-19', startTime: '10:30', endTime: '11:30', completed: true };
+    assert.throws(() => validateEventWrites([{ ...futureA, completed: false }, { ...futureB, completed: false }], [futureA, futureB], [], [], refNow), /冲突/);
+
+    const activeOverlap = { id: 'active-overlap', title: '原重叠日程', date: '2090-12-03', startTime: '09:00', endTime: '09:45' };
+    assert.doesNotThrow(() => validateEventWrites([{ ...activeOverlap, title: '改标题', isRest: true }], [activeOverlap], [fixedCourse], [], refNow));
+  }, { courses: [fixedCourse] });
+});

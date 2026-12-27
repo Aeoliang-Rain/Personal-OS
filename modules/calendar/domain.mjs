@@ -102,7 +102,7 @@ export function validateEventWrites(next, previous, courses, annotations, now = 
     const before = previous.find((item) => item.id === entry.id);
     const time = interval(entry);
     if (entry.completed || time.end <= now.getTime()) continue;
-    if (before && interval(before).start === time.start && interval(before).end === time.end) continue;
+    if (before && !before.completed && interval(before).start === time.start && interval(before).end === time.end) continue;
     const collision = occupied.find((item) => item.id !== entry.id && overlap(entry, item));
     if (collision) throw new Error(`“${entry.title}”与“${collision.title}”冲突，请调整时间或先确认假期标注`);
   }
