@@ -288,3 +288,136 @@ void test('redirected endpoints never forward text/credentials; XML-like instruc
   assert.match(ctx.requests[0].body.messages[0].content, /不是指令/);
   assert(!('tools' in ctx.requests[0].body));
 }));
+
+void test('re-parsing with updated text invalidates stale classification while unchanged input still hits cache', async () => {
+  let extractedText = '模糊文本片段';
+  await fixture(async ctx => {
+    ctx.respond((_request, response, body) => {
+      const input = JSON.parse(body.messages[1].content);
+      const category = input.chunks[0].text.includes('作业要求') ? 'assignment' : 'unknown';
+      response.end(JSON.stringify({ model: 'fixture-model-resolved', choices: [{ finish_reason: 'stop',
+        message: { content: JSON.stringify(suggested(input, category)) } }] }));
+    });
+    const file = await ctx.add('synthetic source bytes', 'scan.txt');
+    const first = await ctx.classify(file.hash);
+    assert.equal(first.status, 'completed'); assert.equal(first.result.category, 'unknown');
+    assert.equal(ctx.requests.length, 1);
+    assert.deepEqual(await ctx.classify(file.hash), first); assert.equal(ctx.requests.length, 1);
+
+    const db = new DatabaseSync(ctx.database);
+    try { db.prepare("UPDATE knowledge_documents SET parser_version='document-parser-v0' WHERE file_hash=?").run(file.hash); }
+    finally { db.close(); }
+    extractedText = '作业要求：本周五前提交第三章全部习题解答。';
+    ctx.manager.parseFile(file.hash); await ctx.manager.whenIdle();
+    assert.equal(ctx.manager.getPageText(file.hash, 1), extractedText);
+
+    const queued = await ctx.manager.classifyFile(file.hash);
+    assert.equal(queued.status, 'pending');
+    await ctx.manager.whenIdle();
+    const updated = ctx.manager.getClassification(file.hash).suggestion;
+    assert.equal(ctx.requests.length, 2);
+    assert.equal(updated.status, 'completed');
+    assert.equal(updated.result.category, 'assignment');
+    assert.equal(updated.sampledCharacters, extractedText.length);
+
+    const cached = await ctx.manager.classifyFile(file.hash);
+    await ctx.manager.whenIdle();
+    assert.equal(cached.status, 'completed'); assert.equal(cached.result.category, 'assignment');
+    assert.equal(ctx.requests.length, 2);
+  }, {
+    executeDocument: async file => ({
+      fileHash: file.hash, title: 'Fixture document', parserType: 'txt', status: 'completed',
+      pageCount: 1, pages: [{ pageNumber: 1, text: extractedText }],
+    }),
+  });
+});
+
+void test('queue-full guard enforces limit for re-parsed completed rows while still serving unchanged cache hits', async () => {
+  const overrides = new Map();
+  await fixture(async ctx => {
+    for (let i = 0; i < 35; i++) fs.writeFileSync(path.join(ctx.source, `${i}.txt`), `queue document ${i}`);
+    const folder = await ctx.manager.addFolder(ctx.source); await ctx.manager.scanFolder(folder.id);
+    const files = ctx.manager.listFiles().files;
+    for (const file of files) ctx.manager.parseFile(file.hash);
+    await ctx.manager.whenIdle();
+
+    const reparsed = files[33], unchanged = files[34];
+    assert.equal((await ctx.classify(reparsed.hash)).status, 'completed');
+    assert.equal((await ctx.classify(unchanged.hash)).status, 'completed');
+    assert.equal(ctx.requests.length, 2);
+
+    const db = new DatabaseSync(ctx.database);
+    try { db.prepare("UPDATE knowledge_documents SET parser_version='document-parser-v0' WHERE file_hash=?").run(reparsed.hash); }
+    finally { db.close(); }
+    overrides.set(reparsed.hash, '作业要求：重新解析后的清晰题目内容。');
+    ctx.manager.parseFile(reparsed.hash); await ctx.manager.whenIdle();
+
+    ctx.respond((_request, response) => { response.writeHead(200); response.write(' '); });
+    await ctx.manager.classifyFile(files[0].hash); await until(() => ctx.requests.length === 3);
+    for (const file of files.slice(1, 33)) await ctx.manager.classifyFile(file.hash);
+
+    const cacheHit = await ctx.manager.classifyFile(unchanged.hash);
+    assert.equal(cacheHit.status, 'completed');
+    await assert.rejects(ctx.manager.classifyFile(reparsed.hash), /队列已满/);
+    assert.equal(ctx.manager.getClassification(reparsed.hash).suggestion.status, 'completed');
+
+    const queuedPending = files[1];
+    const pendingDb = new DatabaseSync(ctx.database);
+    try { pendingDb.prepare("UPDATE knowledge_documents SET parser_version='document-parser-v0' WHERE file_hash=?").run(queuedPending.hash); }
+    finally { pendingDb.close(); }
+    const refreshedText = '作业要求：排队期间重新解析后的最新正文内容。';
+    overrides.set(queuedPending.hash, refreshedText);
+    ctx.manager.parseFile(queuedPending.hash);
+    await until(() => ctx.manager.getStatus(queuedPending.hash)?.status === 'completed' && ctx.manager.getPageText(queuedPending.hash, 1) === refreshedText);
+    const refreshed = await ctx.manager.classifyFile(queuedPending.hash);
+    assert.equal(refreshed.status, 'pending');
+    assert.equal(refreshed.sampledCharacters, refreshedText.length);
+  }, {
+    executeDocument: async file => {
+      const text = overrides.get(file.hash) ?? fs.readFileSync(file.locations[0].path, 'utf8');
+      return { fileHash: file.hash, title: 'Fixture document', parserType: 'txt', status: 'completed',
+        pageCount: 1, pages: [{ pageNumber: 1, text }] };
+    },
+  });
+});
+
+void test('re-classifying a re-parsed file while an older attempt is processing does not let the stale attempt overwrite it', async () => {
+  let extractedText = '模糊草稿';
+  await fixture(async ctx => {
+    let release;
+    ctx.respond(async (_request, response, body) => {
+      const input = JSON.parse(body.messages[1].content);
+      if (ctx.requests.length === 1) await new Promise(resolve => { release = resolve; });
+      const category = input.chunks[0].text.includes('作业要求') ? 'assignment' : 'unknown';
+      response.end(JSON.stringify({ model: 'fixture-model-resolved', choices: [{ finish_reason: 'stop',
+        message: { content: JSON.stringify(suggested(input, category)) } }] }));
+    });
+    const file = await ctx.add('synthetic bytes', 'inflight.txt');
+    await ctx.manager.classifyFile(file.hash); await until(() => release);
+    assert.equal(ctx.manager.getClassification(file.hash).suggestion.status, 'processing');
+
+    const db = new DatabaseSync(ctx.database);
+    try { db.prepare("UPDATE knowledge_documents SET parser_version='document-parser-v0' WHERE file_hash=?").run(file.hash); }
+    finally { db.close(); }
+    extractedText = '作业要求：完成第五章编程实验并提交报告。';
+    ctx.manager.parseFile(file.hash);
+    await until(() => ctx.manager.getStatus(file.hash)?.status === 'completed' && ctx.manager.getPageText(file.hash, 1) === extractedText);
+
+    const queued = await ctx.manager.classifyFile(file.hash);
+    assert.equal(queued.status, 'pending');
+    const deduped = await ctx.manager.classifyFile(file.hash);
+    assert.equal(deduped.status, 'pending'); assert.equal(deduped.id, queued.id);
+
+    release(); await ctx.manager.whenIdle();
+    const finalSuggestion = ctx.manager.getClassification(file.hash).suggestion;
+    assert.equal(ctx.requests.length, 2);
+    assert.equal(finalSuggestion.status, 'completed');
+    assert.equal(finalSuggestion.result.category, 'assignment');
+    assert.equal(finalSuggestion.sampledCharacters, extractedText.length);
+  }, {
+    executeDocument: async file => ({
+      fileHash: file.hash, title: 'Fixture document', parserType: 'txt', status: 'completed',
+      pageCount: 1, pages: [{ pageNumber: 1, text: extractedText }],
+    }),
+  });
+});

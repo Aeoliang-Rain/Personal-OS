@@ -28,8 +28,11 @@ export class ClassificationQueue {
     const profile = await this.provider.getProfile();
     if (this.closed) throw new ClassificationError('QUEUE_CLOSED', 'AI 分类服务已关闭');
     const input = prepareClassificationInput(this.documents.getDocumentContent(hash));
+    const inputHash = classificationInputHash(input);
     const existing = this.store.find(hash, profile);
-    if ((!existing || existing.record.status === 'failed') && this.pending.length >= 32) throw new ClassificationError('QUEUE_FULL', 'AI 分类队列已满，请稍后重试');
+    const needsSchedule = !existing || existing.record.status === 'failed' || existing.inputHash !== inputHash;
+    const alreadyQueued = existing?.record.status === 'pending' && this.pending.includes(existing.record.id);
+    if (needsSchedule && !alreadyQueued && this.pending.length >= 32) throw new ClassificationError('QUEUE_FULL', 'AI 分类队列已满，请稍后重试');
     const job = this.store.schedule(hash, profile, input);
     if (job.record.status === 'pending' && !this.pending.includes(job.record.id)) this.pending.push(job.record.id);
     queueMicrotask(() => this.pump());

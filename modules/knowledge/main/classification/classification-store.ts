@@ -72,8 +72,8 @@ export class ClassificationStore {
   schedule(hash: string, profile: ClassifierProfile, input: ClassificationInput): ClassificationJob {
     this.requireDocument(hash);
     return this.transaction(() => {
-      const current = this.find(hash, profile), now = new Date().toISOString();
-      if (current && current.record.status !== 'failed') {
+      const current = this.find(hash, profile), now = new Date().toISOString(), inputHash = classificationInputHash(input);
+      if (current && current.record.status !== 'failed' && current.inputHash === inputHash) {
         this.db.prepare('UPDATE knowledge_classifications SET requested_order=? WHERE id=?').run(this.nextOrder(), current.record.id);
         return current;
       }
@@ -87,7 +87,7 @@ export class ClassificationStore {
           sampled_pages_json=excluded.sampled_pages_json,sampled_characters=excluded.sampled_characters,
           total_pages=excluded.total_pages,partial=excluded.partial,attempt_id=excluded.attempt_id,
           requested_order=excluded.requested_order,updated_at=excluded.updated_at`)
-        .run(id, hash, CLASSIFIER_VERSION, profile.key, profile.model, profile.service, classificationInputHash(input),
+        .run(id, hash, CLASSIFIER_VERSION, profile.key, profile.model, profile.service, inputHash,
           JSON.stringify(input.sampledPages), input.sampledCharacters, input.totalPages, Number(input.partial), randomUUID(), this.nextOrder(), now, now);
       return this.getJob(id)!;
     });
