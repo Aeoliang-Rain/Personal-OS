@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { handleComposerKey } = require('../composer-key.ts');
 
-test('composition, shift and held enter cannot submit a draft twice', () => {
+void test('composition, shift and held enter cannot submit a draft twice', () => {
   let sent = 0, prevented = 0;
   const press = (nativeEvent, rest = {}) => handleComposerKey({
     key: 'Enter', nativeEvent, preventDefault: () => prevented++, ...rest,
