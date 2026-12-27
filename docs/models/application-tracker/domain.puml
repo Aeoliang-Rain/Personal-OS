@@ -1,0 +1,84 @@
+@startuml
+title 申请投递追踪 · 领域与隔离存储结构
+skinparam classAttributeIconSize 0
+hide empty methods
+
+class ApplicationTrackerStore {
+  getSnapshot() : ApplicationTrackerStoreState
+  subscribe(listener) : unsubscribe
+  addItem(draft) : StoreActionResult
+  updateItem(id, draft) : StoreActionResult
+  deleteItem(id) : StoreActionResult
+  advanceStage(id) : StoreActionResult
+  toggleChecklist(id, itemId) : StoreActionResult
+  importJson(raw) : StoreActionResult
+  resetAll() : StoreActionResult
+}
+
+class ApplicationTrackerStoreState {
+  status : ready | corrupt | storage-unavailable
+  persistent : boolean
+  rawBackup : string | null
+  error : string | null
+}
+
+class ApplicationTrackerSnapshot {
+  schemaVersion : 1
+}
+
+class ApplicationRecord {
+  id : string
+  category : 实习 | 科研进组 | 奖学金 | 竞赛 | 深造
+  organization : string
+  role : string
+  stage : 准备材料 | 已投递 | 笔试测评 | 面试中 | 已录用 | 已归档
+  deadlineDate : string | null
+  interviewDate : string | null
+  note : string
+  updatedAt : string
+}
+
+class ChecklistItem {
+  id : string
+  label : string
+  done : boolean
+}
+
+class ApplicationTrackerSummary {
+  todayDate : string
+  totalCount : number
+  activeCount : number
+  inProgressCount : number
+  archivedCount : number
+  checklistCompleted : number
+  checklistTotal : number
+  checklistPercent : number
+}
+
+class ApplicationFunnel {
+  submittedCount : number
+  assessmentCount : number
+  interviewCount : number
+  offerCount : number
+  submittedToInterviewRate : number
+  interviewToOfferRate : number
+  submittedToOfferRate : number
+}
+
+class UpcomingScheduleEvent {
+  kind : deadline | interview
+  recordId : string
+  date : string
+  daysRemaining : number
+  overdue : boolean
+}
+
+ApplicationTrackerStore --> "1" ApplicationTrackerStoreState : 持有引用稳定快照
+ApplicationTrackerStore ..> ApplicationTrackerSnapshot : 序列化 / 解析
+ApplicationTrackerStoreState "1" *-- "0..200" ApplicationRecord : items
+ApplicationTrackerSnapshot "1" *-- "0..200" ApplicationRecord : items
+ApplicationRecord "1" *-- "0..15" ChecklistItem : checklist
+ApplicationTrackerSummary ..> ApplicationRecord : summarizeApplications
+ApplicationTrackerSummary "1" *-- "1" ApplicationFunnel : funnel
+ApplicationTrackerSummary "1" *-- "0..*" UpcomingScheduleEvent : deadlines & interviews
+@enduml
