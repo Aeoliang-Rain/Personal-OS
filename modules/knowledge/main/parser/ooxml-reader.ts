@@ -52,13 +52,19 @@ export function attribute(node: XmlNode, name: string): string | undefined {
   const attrs = attributes(node);
   return attrs[`@_${name}`] ?? Object.entries(attrs).find(([key]) => key.startsWith('@_') && localName(key.slice(2)) === name)?.[1];
 }
+function activeChildren(node: XmlNode): XmlNode[] {
+  const items = children(node);
+  if (localName(elementName(node)) !== 'AlternateContent') return items;
+  const choice = items.find(item => localName(elementName(item)) === 'Choice');
+  return choice ? [choice] : items;
+}
 export function findElements(nodes: XmlNode[], name: string): XmlNode[] {
   const found: XmlNode[] = [];
   const visit = (items: XmlNode[], depth: number) => {
     if (depth > 128) throw new DocumentParserError('RESOURCE_LIMIT', 'Office 文档 XML 嵌套过深');
     for (const node of items) {
       if (localName(elementName(node)) === name) found.push(node);
-      visit(children(node), depth + 1);
+      visit(activeChildren(node), depth + 1);
     }
   };
   visit(nodes, 0); return found;
@@ -69,13 +75,13 @@ export function textValue(nodes: XmlNode[]): string {
 export function paragraphText(node: XmlNode): string {
   const visit = (items: XmlNode[]): string => items.map(item => {
     const name = localName(elementName(item));
-    if (name === 'del' || name === 'instrText' || name === 'delText') return '';
+    if (name === 'del' || name === 'instrText' || name === 'delText' || name === 'p' || name === 'txbxContent') return '';
     if (name === 't') return textValue(children(item));
     if (name === 'tab') return '\t';
     if (name === 'br' || name === 'cr') return '\n';
-    return visit(children(item));
+    return visit(activeChildren(item));
   }).join('');
-  return visit(children(node));
+  return visit(activeChildren(node));
 }
 export function officeTitle(archive: Record<string, Uint8Array>): string {
   const title = findElements(xml(archive, 'docProps/core.xml', true), 'title')[0];
