@@ -48,6 +48,15 @@ export const CATEGORY_ICONS: Record<DocumentCategory, LucideIcon> = {
   other: Files,
   unknown: CircleHelp,
 };
+const DIRECT_FILE_EXTENSIONS = new Set([
+  'pdf',
+  'ppt',
+  'pptx',
+  'doc',
+  'docx',
+  'txt',
+  'md',
+]);
 export function fileIconKind(extension: string, directory = false) {
   const ext = extension.toLowerCase().replace(/^\./, '');
   return directory
@@ -56,7 +65,7 @@ export function fileIconKind(extension: string, directory = false) {
       ? 'archive'
       : /^(png|jpe?g|gif|webp|svg|bmp|tiff?|heic)$/.test(ext)
         ? 'image'
-        : FILE_ICONS[ext]
+        : DIRECT_FILE_EXTENSIONS.has(ext) && Object.hasOwn(FILE_ICONS, ext)
           ? ext
           : 'other';
 }
@@ -68,7 +77,9 @@ export function KnowledgeFileIcon({
   directory?: boolean;
 }) {
   const kind = fileIconKind(extension, directory),
-    mapping = FILE_ICONS[kind],
+    mapping = Object.hasOwn(FILE_ICONS, kind)
+      ? FILE_ICONS[kind]
+      : FILE_ICONS.other,
     Icon = mapping.icon;
   return (
     <span
@@ -85,6 +96,8 @@ export function KnowledgeCategoryIcon({
 }: {
   category: DocumentCategory;
 }) {
-  const Icon = CATEGORY_ICONS[category];
+  const Icon = Object.hasOwn(CATEGORY_ICONS, category)
+    ? CATEGORY_ICONS[category]
+    : CATEGORY_ICONS.unknown;
   return <Icon aria-hidden="true" className="knowledge-category-icon" />;
 }
