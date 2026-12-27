@@ -105,7 +105,7 @@ async function search(service: SearchService, resolver: KnowledgeCitationResolve
   for (const [index, hit] of selected.entries()) {
     const current = checked[index];
     if (!current.valid || !current.fragment || !current.file) continue;
-    evidence.push({ source: hit.source, text: current.fragment.text, title: files?.get(hit.fileHash)?.title ?? label(current.file.filename, '未命名资料') });
+    evidence.push({ source: hit.source, text: current.fragment.text, title: label(current.file.filename, '未命名资料') });
   }
   if (selected.length && !evidence.length) throw new Error('命中资料已失效，请重新扫描');
   return { data: { count: evidence.length }, evidence };

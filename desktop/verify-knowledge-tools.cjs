@@ -79,6 +79,13 @@ void test('course and category filtering precede topK, multi-query results inter
   const filtered = await tool('knowledge_search', { queries: ['能带'], course: '物理', category: 'lecture_slide', topK: 1 });
   assert.equal(filtered.data.count, 1);
   assert.match(filtered.evidence[0].text, /半导体/);
+  assert.equal(filtered.evidence[0].title, 'z.txt');
+  assert.deepEqual(
+    (await manager.checkKnowledgeContext({ citationIds: [], sources: [filtered.evidence[0].source] })).sourceTitles,
+    [filtered.evidence[0].title],
+  );
+  assert.equal((await tool('knowledge_search', { queries: ['能带'], course: '物理', topK: 1 })).evidence[0].title, 'z.txt');
+  assert.equal((await tool('knowledge_search', { queries: ['能带'], category: 'lecture_slide', topK: 1 })).evidence[0].title, 'z.txt');
   const result = await tool('knowledge_search', { queries: ['半导体', '同义词', '电磁场'] });
   assert.deepEqual(result.evidence.map(item => item.source.pageNumber), [1, 2]);
   const mixed = await tool('knowledge_search', { queries: ['方程', '电磁场'], topK: 2 });
@@ -309,6 +316,13 @@ void test('a live duplicate remains usable, an offline or disabled copy cannot r
   const backup = await tool('knowledge_search', { queries: ['半导体'] });
   assert.equal(backup.evidence.length, 1);
   assert.equal(backup.evidence[0].title, 'backup.txt');
+  const filteredBackup = await tool('knowledge_search', { queries: ['半导体'], course: '物理', category: 'lecture_slide' });
+  assert.equal(filteredBackup.evidence.length, 1);
+  assert.equal(filteredBackup.evidence[0].title, 'backup.txt');
+  assert.deepEqual(
+    (await manager.checkKnowledgeContext({ citationIds: [], sources: [filteredBackup.evidence[0].source] })).sourceTitles,
+    ['backup.txt'],
+  );
   await manager.createCitation(source);
   fs.renameSync(other, offline);
   assert.equal((await tool('knowledge_catalog', {})).data.total, 3);
