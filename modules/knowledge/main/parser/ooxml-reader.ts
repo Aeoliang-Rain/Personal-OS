@@ -28,18 +28,52 @@ export function readOfficeArchive(data: Uint8Array): Record<string, Uint8Array> 
   }
 }
 
+function decodeXml(bytes: Uint8Array): string {
+  if (bytes.byteLength >= 4
+    && ((bytes[0] === 0xff && bytes[1] === 0xfe && bytes[2] === 0x00 && bytes[3] === 0x00)
+      || (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0xfe && bytes[3] === 0xff))) {
+    throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 编码无效');
+  }
+  const encoding = bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe
+    ? 'utf-16le'
+    : bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff
+      ? 'utf-16be'
+      : 'utf-8';
+  if (encoding !== 'utf-8' && bytes.byteLength % 2 !== 0) {
+    throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 编码无效');
+  }
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 编码无效');
+  }
+}
+
 export function xml(archive: Record<string, Uint8Array>, name: string, optional = false): XmlNode[] {
-  const bytes = archive[name];
+  const bytes = Object.hasOwn(archive, name) ? archive[name] : undefined;
   if (!bytes) {
     if (optional) return [];
     throw new DocumentParserError('INVALID_DOCUMENT', `文档缺少必要结构：${name}`);
   }
-  const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  if (/<!DOCTYPE|<!ENTITY/i.test(source) || SyntaxValidator.validate(source) !== true) {
+  const source = decodeXml(bytes);
+  if (/<!DOCTYPE|<!ENTITY/i.test(source)) {
     throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 无效');
   }
-  const result: unknown = new XMLParser({ preserveOrder: true, ignoreAttributes: false, trimValues: false,
-    parseTagValue: false, parseAttributeValue: false, processEntities: true }).parse(source);
+  try {
+    if (SyntaxValidator.validate(source) !== true) {
+      throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 无效');
+    }
+  } catch (error) {
+    if (error instanceof DocumentParserError) throw error;
+    throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 无效');
+  }
+  let result: unknown;
+  try {
+    result = new XMLParser({ preserveOrder: true, ignoreAttributes: false, trimValues: false,
+      parseTagValue: false, parseAttributeValue: false, processEntities: true }).parse(source);
+  } catch {
+    throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 无效');
+  }
   if (!Array.isArray(result)) throw new DocumentParserError('INVALID_DOCUMENT', 'Office 文档 XML 结构无效');
   return result as XmlNode[];
 }
