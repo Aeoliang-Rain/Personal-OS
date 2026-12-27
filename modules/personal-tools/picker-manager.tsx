@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { startPickerAnimation } from './picker-animation';
+import { useLayoutEffect, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Dices, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -26,9 +27,22 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   const [error, setError] = useState('');
   const attempted = useRef<PendingTitle | null>(null);
   const locked = useRef(false);
-  const timer = useRef<number | undefined>(undefined);
+  const timer = useRef<(() => void) | undefined>(undefined);
 
-  useEffect(() => () => window.clearInterval(timer.current), []);
+  const drawKey = JSON.stringify([active?.id, active?.options]);
+  const previousDrawKey = useRef(drawKey);
+  const clearResult = session.setResult;
+  useLayoutEffect(() => {
+    if (previousDrawKey.current !== drawKey) {
+      previousDrawKey.current = drawKey;
+      setRolling(false);
+      clearResult('');
+    }
+    return () => {
+      timer.current?.();
+      timer.current = undefined;
+    };
+  }, [drawKey, clearResult]);
   useEffect(() => {
     onDirty?.(Boolean(title || option || pendingTitle || busy));
     return () => onDirty?.(false);
@@ -67,19 +81,16 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
     if (!active || active.options.length < 2 || timer.current !== undefined) return;
     setRolling(true);
     session.setResult('');
-    let ticks = 0;
-    timer.current = window.setInterval(() => {
-      session.setResult(pickRandomItem(active.options));
-      if (++ticks === 9) {
-        window.clearInterval(timer.current);
+    timer.current = startPickerAnimation(window,
+      () => session.setResult(pickRandomItem(active.options)),
+      () => {
         timer.current = undefined;
         setRolling(false);
-      }
-    }, 90);
+      });
   }
 
   const editingTitle = pendingTitle?.id === active?.id ? pendingTitle?.value : active?.title;
-  const disabled = busy || !model.ready || Boolean(pendingTitle);
+  const disabled = rolling || busy || !model.ready || Boolean(pendingTitle);
   const addOption = () => {
     if (active && option.trim() && !active.options.includes(option.trim())) {
       void commit({ type: 'addOption', id: active.id, option }, () => setOption(''));
