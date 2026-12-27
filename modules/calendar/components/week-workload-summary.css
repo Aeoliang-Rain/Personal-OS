@@ -1,0 +1,366 @@
+.week-workload-summary {
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.week-workload-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  text-align: left;
+  transition: background .16s ease;
+}
+
+.week-workload-toggle:hover {
+  background: var(--color-hover);
+}
+
+.week-workload-toggle-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.week-workload-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.week-workload-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.week-workload-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--color-surface-alt);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.week-workload-pill.info {
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+}
+
+.week-workload-pill.warn {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.week-workload-pill.danger {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+
+.week-workload-chevron {
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+}
+
+.week-workload-panel {
+  border-top: 1px solid var(--color-border);
+  padding: 12px 14px 14px;
+  display: grid;
+  gap: 12px;
+  background: color-mix(in srgb, var(--color-surface-alt) 42%, var(--color-surface));
+}
+
+.week-workload-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.week-workload-stat {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  padding: 8px 10px;
+  display: grid;
+  gap: 2px;
+}
+
+.week-workload-stat span {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.week-workload-stat strong {
+  font-size: 14px;
+  font-weight: 750;
+  color: var(--color-text);
+}
+
+.week-workload-stat small {
+  font-size: 10px;
+  color: var(--color-text-secondary);
+}
+
+.week-workload-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.week-workload-day {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: inherit;
+  padding: 7px 6px;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  min-width: 0;
+  transition: border-color .16s ease, background .16s ease;
+}
+
+.week-workload-day:hover {
+  background: var(--color-hover);
+}
+
+.week-workload-day.today {
+  border-color: var(--color-primary);
+}
+
+.week-workload-day.overloaded {
+  border-color: var(--color-warning-text);
+  background: color-mix(in srgb, var(--color-warning-bg) 55%, var(--color-surface));
+}
+
+.week-workload-day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.week-workload-day-head span {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.week-workload-day-head strong {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.week-workload-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-surface-alt);
+  overflow: hidden;
+}
+
+.week-workload-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+.week-workload-day.overloaded .week-workload-bar-fill {
+  background: var(--color-warning-text);
+}
+
+.week-workload-day-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-height: 14px;
+}
+
+.week-workload-day-flag {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.week-workload-day-flag.overload {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.week-workload-day-flag.conflict {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+
+.week-workload-alerts {
+  display: grid;
+  gap: 8px;
+}
+
+.week-workload-alert-box {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: var(--color-surface);
+  display: grid;
+  gap: 5px;
+}
+
+.week-workload-alert-box.danger {
+  border-color: color-mix(in srgb, var(--color-error-text) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-error-bg) 55%, var(--color-surface));
+}
+
+.week-workload-alert-box.warn {
+  border-color: color-mix(in srgb, var(--color-warning-text) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning-bg) 55%, var(--color-surface));
+}
+
+.week-workload-alert-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.week-workload-alert-box.danger .week-workload-alert-title {
+  color: var(--color-error-text);
+}
+
+.week-workload-alert-box.warn .week-workload-alert-title {
+  color: var(--color-warning-text);
+}
+
+.week-workload-alert-list {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--color-text);
+}
+
+.week-workload-deepwork {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  padding: 10px 11px;
+  display: grid;
+  gap: 8px;
+}
+
+.week-workload-deepwork-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.week-workload-deepwork-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.week-workload-deepwork-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.week-workload-chip-btn {
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.week-workload-chip-btn:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.week-workload-chip-btn.active {
+  border-color: var(--color-primary);
+  background: var(--color-selected);
+  color: var(--color-primary-text);
+}
+
+.week-workload-slot-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.week-workload-slot-btn {
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface-alt);
+  color: var(--color-text);
+  padding: 5px 9px;
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: border-color .16s ease, background .16s ease;
+}
+
+.week-workload-slot-btn:hover {
+  border-color: var(--color-primary);
+  background: var(--color-selected);
+  color: var(--color-primary-text);
+}
+
+.week-workload-slot-btn strong {
+  font-weight: 700;
+}
+
+.week-workload-slot-btn small {
+  color: var(--color-text-secondary);
+  font-size: 10px;
+}
+
+.week-workload-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 720px) {
+  .week-workload-days {
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  }
+}
