@@ -181,4 +181,41 @@ void test('PDF text extraction runs from shipped assets without installed parser
     assert(path.basename(standalone).startsWith('qishi-parser-runtime-')); fs.rmSync(standalone, { recursive: true, force: true });
   }
 }));
+void test('NUL bytes in parsed text and custom executor outputs are stripped before SQLite persistence', async () => {
+  const suffix = '补充正文段落内容'.repeat(12) + '关键半导体定理';
+  await fixture(async ({ manager, add }) => {
+    const utf8 = await add('nul-utf8.txt', Buffer.from(`前文\x00${suffix}`));
+    const utf8Content = await parsed(manager, utf8);
+    assert.equal(utf8Content.status, 'completed');
+    assert.equal(manager.getPageText(utf8.hash, 1), `前文${suffix}`);
+    assert.equal(manager.getPageText(utf8.hash, 1).includes('\0'), false);
+
+    const utf16 = await add('nul-utf16.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`编码前文\0${suffix}`, 'utf16le')]));
+    const utf16Content = await parsed(manager, utf16);
+    assert.equal(utf16Content.status, 'completed');
+    assert.equal(manager.getPageText(utf16.hash, 1), `编码前文${suffix}`);
+
+    const pdfBytes = Buffer.from(pdfFixture([`Prefix\0${'pad '.repeat(10)}PdfKeyword`]));
+    const titleOffset = pdfBytes.indexOf('Parser fixture title');
+    pdfBytes.write('Parser\0fixture title', titleOffset, 'latin1');
+    const pdf = await add('nul.pdf', pdfBytes);
+    const pdfContent = await parsed(manager, pdf);
+    assert.equal(pdfContent.status, 'completed');
+    assert.equal(pdfContent.title, 'Parserfixture title');
+    const pdfText = manager.getPageText(pdf.hash, 1);
+    assert.match(pdfText, /Prefix/); assert.match(pdfText, /PdfKeyword/);
+    assert.equal(pdfText.includes('\0'), false);
+  });
+  await fixture(async ({ manager, add }) => {
+    const file = await add('custom-nul.txt', 'placeholder');
+    const content = await parsed(manager, file);
+    assert.equal(content.status, 'completed');
+    assert.equal(content.title, '解析标题补充名称');
+    assert.equal(manager.getStatus(file.hash).title, '解析标题补充名称');
+    assert.equal(manager.getPageText(file.hash, 1), `定制前文${suffix}`);
+  }, async file => ({
+    fileHash: file.hash, title: '解析标题\0补充名称', parserType: 'txt', status: 'completed',
+    pageCount: 1, pages: [{ pageNumber: 1, text: `定制前文\0${suffix}` }],
+  }));
+});
 })().catch(error => { console.error(error); process.exitCode = 1; });
