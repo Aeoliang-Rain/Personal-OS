@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
+  Copy,
   Dumbbell,
   LoaderCircle,
   Plus,
@@ -58,6 +59,7 @@ import {
 } from './workout-metrics';
 import { clampRestSeconds } from './rest-timer';
 import { RestTimerBar, monotonicNow } from './rest-timer-bar';
+import { formatTrainingWeekMarkdown, summarizeTrainingWeek } from './training-balance';
 
 type Summary = ReturnType<typeof dailyHealth>;
 export function DailyHealthCard({
@@ -105,6 +107,171 @@ export function DailyHealthCard({
         </Button>
       </div>
     </aside>
+  );
+}
+
+function WeeklyTrainingBalanceSection({
+  workouts,
+  health,
+  today,
+}: {
+  workouts: WorkoutSession[];
+  health: HealthData;
+  today: string;
+}) {
+  const [copyFeedback, setCopyFeedback] = useState('');
+  const [showMarkdownFallback, setShowMarkdownFallback] = useState(false);
+  const balance = summarizeTrainingWeek(workouts, health, today);
+  const markdown = formatTrainingWeekMarkdown(balance);
+
+  const copyWeeklyReport = async () => {
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        await navigator.clipboard.writeText(markdown);
+        setCopyFeedback('已复制本周训练报告 (Markdown)');
+        return;
+      }
+    } catch {
+      // Fall back to the read-only textarea below when clipboard access is unavailable.
+    }
+    setShowMarkdownFallback(true);
+    setCopyFeedback('剪贴板不可用，请从下方只读文本框全选复制');
+  };
+
+  const deltaLabel = `${balance.load.minutesDelta > 0 ? '+' : ''}${balance.load.minutesDelta} 分钟`;
+  const ratioLabel =
+    balance.load.ratio !== null ? `${balance.load.ratio.toFixed(2)}×` : '无前 7 天基线';
+  const progressMax = balance.isoWeek.targetFrequency ?? 1;
+  const progressValue =
+    balance.isoWeek.targetFrequency !== null
+      ? Math.min(balance.isoWeek.sessionCount, balance.isoWeek.targetFrequency)
+      : 0;
+
+  return (
+    <section className="health-section" aria-label="本周训练均衡与恢复概览">
+      <details open className="training-balance-details">
+        <summary className="health-heading">
+          <h3>本周训练均衡与恢复概览</h3>
+          <small>
+            近 7 天（{balance.current7d.startDate} 至 {balance.current7d.endDate}）· 只读统计
+          </small>
+        </summary>
+        <div className="training-balance-grid">
+          <div className="training-balance-card">
+            <h4>7 天训练负荷</h4>
+            <p>
+              近 7 天：{balance.current7d.sessionCount} 次 · {balance.current7d.totalMinutes} 分钟
+              （活跃 {balance.current7d.activeDays} 天）
+            </p>
+            <p>
+              前 7 天：{balance.prior7d.sessionCount} 次 · {balance.prior7d.totalMinutes} 分钟
+            </p>
+            <p>
+              变化：{deltaLabel} · 负荷比：{ratioLabel}
+            </p>
+            <small>{balance.load.summaryText}</small>
+          </div>
+          <div className="training-balance-card">
+            <h4>本周频次进度（ISO 周）</h4>
+            <p>
+              {balance.isoWeek.targetFrequency !== null &&
+              balance.isoWeek.completionPercent !== null
+                ? `${balance.isoWeek.sessionCount} / ${balance.isoWeek.targetFrequency} 次（${balance.isoWeek.completionPercent}%）`
+                : `${balance.isoWeek.sessionCount} 次`}
+            </p>
+            <progress
+              className="training-balance-progress"
+              value={progressValue}
+              max={progressMax}
+              aria-label="本周训练频次进度"
+            />
+            <small>
+              {balance.isoWeek.weekStart} 至 {balance.isoWeek.weekEnd} · {balance.isoWeek.label}
+            </small>
+          </div>
+          <div className="training-balance-card">
+            <h4>强度分布与类型覆盖</h4>
+            <p>
+              强度：低 {balance.intensity.low} 次 · 中 {balance.intensity.moderate} 次 · 高{' '}
+              {balance.intensity.high} 次
+            </p>
+            {balance.workoutTypes.length > 0 ? (
+              <div className="health-windows">
+                {balance.workoutTypes.map((item) => (
+                  <span key={item.type}>
+                    {item.type} · {item.sessionCount} 次（{item.totalMinutes} 分钟 /{' '}
+                    {item.sharePercent}%）
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <small>近 7 天暂无实际训练记录</small>
+            )}
+          </div>
+          <div className="training-balance-card">
+            <h4>近 7 天恢复自评均值</h4>
+            {balance.recovery.hasRecords ? (
+              <>
+                <p>
+                  已记录 {balance.recovery.recordedDays} / {balance.recovery.windowDays} 天
+                </p>
+                <p>
+                  睡眠：
+                  {balance.recovery.sleep.average !== null
+                    ? `${balance.recovery.sleep.average.toFixed(1)} 小时（${balance.recovery.sleep.recordedDays} 天）`
+                    : '暂无记录'}
+                </p>
+                <p>
+                  疲劳：
+                  {balance.recovery.fatigue.average !== null
+                    ? `${balance.recovery.fatigue.average.toFixed(1)} / 5（${balance.recovery.fatigue.recordedDays} 天）`
+                    : '暂无记录'}
+                  {' · '}酸痛：
+                  {balance.recovery.soreness.average !== null
+                    ? `${balance.recovery.soreness.average.toFixed(1)} / 5（${balance.recovery.soreness.recordedDays} 天）`
+                    : '暂无记录'}
+                </p>
+              </>
+            ) : (
+              <p>暂无近期恢复记录</p>
+            )}
+            <small>{balance.recovery.note}</small>
+          </div>
+        </div>
+        {balance.consecutiveSameType.length > 0 && (
+          <div className="training-balance-notice">
+            {balance.consecutiveSameType.map((alert) => (
+              <p key={`${alert.workoutType}-${alert.dates.join(',')}`}>{alert.message}</p>
+            ))}
+          </div>
+        )}
+        <div className="health-actions">
+          <Button type="button" variant="outline" onClick={() => void copyWeeklyReport()}>
+            <Copy />
+            复制本周训练报告 (Markdown)
+          </Button>
+          {copyFeedback && <output>{copyFeedback}</output>}
+        </div>
+        <details
+          className="training-balance-fallback"
+          open={showMarkdownFallback}
+          onToggle={(event) => setShowMarkdownFallback(event.currentTarget.open)}
+        >
+          <summary>查看 / 手动复制 Markdown 报告</summary>
+          <textarea
+            className="training-balance-markdown"
+            aria-label="本周训练报告 Markdown"
+            readOnly
+            rows={8}
+            value={markdown}
+          />
+        </details>
+      </details>
+    </section>
   );
 }
 
@@ -560,6 +727,11 @@ export function HealthPanel({
               记录睡眠与恢复
             </Button>
           </section>
+          <WeeklyTrainingBalanceSection
+            workouts={input.workouts}
+            health={input.health}
+            today={today}
+          />
           <section className="health-section">
             <h3>近期可用训练窗口</h3>
             <p>已避开课程和已有事项，并预留前后10分钟；不会覆盖原日程。</p>
