@@ -510,4 +510,4 @@ export function validateWorkoutPlacement(
   return '';
 }
 export const workoutEnd = (workout: WorkoutSession) =>
-  toTime(toMinutes(workout.startTime) + workout.duration);
+  toTime((((toMinutes(workout.startTime) + workout.duration) % 1440) + 1440) % 1440);

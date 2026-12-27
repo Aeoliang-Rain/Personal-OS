@@ -15,8 +15,11 @@ function reconcileScheduledTraining(workouts, changes) {
     const status = workout.status || (workout.completed ? 'completed' : 'planned');
     if (workout.recordKind === 'actual' || status === 'completed' || status === 'partial') return workout;
     const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+    const duration = event.endDate && event.endDate !== event.date
+      ? Math.round((Date.parse(`${event.endDate}T${event.endTime}:00Z`) - Date.parse(`${event.date}T${event.startTime}:00Z`)) / 60000)
+      : (event.endTime === '00:00' && event.startTime !== '00:00' ? 1440 : minutes(event.endTime)) - minutes(event.startTime);
     return { ...workout, date: event.date, startTime: event.startTime,
-      duration: minutes(event.endTime) - minutes(event.startTime), title: event.title.replace(/^健身\s*·\s*/, '') };
+      duration, title: event.title.replace(/^健身\s*·\s*/, '') };
   });
 }
 function assertFitnessWrite(patch, previous) {

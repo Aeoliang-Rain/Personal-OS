@@ -676,11 +676,24 @@ export function reconcileWorkouts(
     if (workout.recordKind === 'actual' || ['completed', 'partial'].includes(workoutStatus(workout))) return workout;
     // A calendar checkbox is not evidence of performed exercise.
     const status = workoutStatus(workout);
+    const endDate =
+      event.endDate ||
+      (event.endTime === '00:00' && event.startTime !== '00:00'
+        ? shiftDate(event.date, 1)
+        : event.date);
+    const duration =
+      endDate !== event.date && validDate(event.date) && validDate(endDate)
+        ? Math.round(
+            (Date.parse(`${endDate}T${event.endTime}:00Z`) -
+              Date.parse(`${event.date}T${event.startTime}:00Z`)) /
+              60000,
+          )
+        : toMinutes(event.endTime) - toMinutes(event.startTime);
     return {
       ...workout,
       date: event.date,
       startTime: event.startTime,
-      duration: toMinutes(event.endTime) - toMinutes(event.startTime),
+      duration,
       title: event.title.replace(/^健身\s*·\s*/, ''),
       status,
       completed: status === 'completed',

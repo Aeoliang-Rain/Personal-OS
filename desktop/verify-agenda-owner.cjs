@@ -104,6 +104,45 @@ void test('Calendar training schedule and Wellness documents commit or roll back
   assert.equal(execute(command('calendar',{events:[]})).state.workouts[0].scheduleEventId,undefined);
 }));
 
+void test('Fitness prepareTraining reschedules forward, backward, and same-day through SQLite training commits', () => fixture(({ store, command, execute }) => {
+  const { load } = require('../tooling/module-dev/load-test-module.cjs');
+  const { defaultHealth } = load(path.resolve(__dirname, '../modules/fitness/health.ts'));
+  const { prepareTraining } = load(path.resolve(__dirname, '../modules/fitness/schedule.ts'));
+  const { positionForDate } = require('../modules/calendar/domain.mjs');
+  const now = new Date('2090-12-02T08:00:00+08:00');
+  const initialWorkout = { id: 'w-sql', title: '上肢训练', date: '2090-12-03', startTime: '18:00', duration: 45, exercises: '卧推', completed: false, status: 'planned' };
+  const initial = prepareTraining(initialWorkout, true, [], [], structuredClone(defaultHealth), [], positionForDate, () => 'e-sql', now);
+  let state = execute(command('training', { events: initial.events, workouts: initial.workouts, health: initial.health })).state;
+  assert.equal(state.events[0].date, '2090-12-03');
+  assert.equal(state.events[0].endDate, '2090-12-03');
+
+  const forward = prepareTraining({ ...state.workouts[0], date: '2090-12-04', startTime: '19:00', duration: 45 }, true, state.workouts, state.events, state.health, state.events, positionForDate, () => 'unused', now);
+  state = execute(command('training', { events: forward.events, workouts: forward.workouts, health: forward.health })).state;
+  assert.equal(state.events[0].date, '2090-12-04');
+  assert.equal(state.events[0].endDate, '2090-12-04');
+  assert.equal(Date.parse(state.events[0].endAt) - Date.parse(state.events[0].startAt), 45 * 60000);
+
+  const backward = prepareTraining({ ...state.workouts[0], date: '2090-12-03', startTime: '17:00', duration: 45 }, true, state.workouts, state.events, state.health, state.events, positionForDate, () => 'unused', now);
+  state = execute(command('training', { events: backward.events, workouts: backward.workouts, health: backward.health })).state;
+  assert.equal(state.events[0].date, '2090-12-03');
+  assert.equal(state.events[0].endDate, '2090-12-03');
+  assert.equal(Date.parse(state.events[0].endAt) - Date.parse(state.events[0].startAt), 45 * 60000);
+
+  const sameDay = prepareTraining({ ...state.workouts[0], date: '2090-12-03', startTime: '19:30', duration: 60 }, true, state.workouts, state.events, state.health, state.events, positionForDate, () => 'unused', now);
+  state = execute(command('training', { events: sameDay.events, workouts: sameDay.workouts, health: sameDay.health })).state;
+  assert.equal(state.events[0].date, '2090-12-03');
+  assert.equal(state.events[0].endDate, '2090-12-03');
+  assert.equal(state.events[0].startTime, '19:30');
+  assert.equal(state.events[0].endTime, '20:30');
+  assert.equal(Date.parse(state.events[0].endAt) - Date.parse(state.events[0].startAt), 60 * 60000);
+
+  const midnightCalendar = { ...state.events[0], date: '2090-12-03', endDate: '2090-12-04', startTime: '23:15', endTime: '00:00' };
+  state = execute(command('calendar', { events: [midnightCalendar] })).state;
+  assert.equal(state.workouts[0].startTime, '23:15');
+  assert.equal(state.workouts[0].duration, 45);
+  assert.equal(store.readState().workouts[0].duration, 45);
+}));
+
 void test('health owners reject mixed snapshots and concurrent document edits without replaying a lost response', () => fixture(({ store, command, execute, owner }) => {
   for (const key of ['workouts', 'health', 'meals', 'nutritionGoals', 'bodyProfile']) {
     assert.throws(() => owner.assertLegacy({ chatHistory: [], [key]: [] }), /OWNER_CHANGED/);

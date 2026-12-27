@@ -1,5 +1,5 @@
 import type { CalendarEvent, ScheduleBlock } from '../calendar/index';
-import { normalizeWorkout, validateWorkout, workoutStatus, type HealthData, type WorkoutSession } from './health';
+import { normalizeWorkout, shiftDate, toMinutes, validateWorkout, workoutStatus, type HealthData, type WorkoutSession } from './health';
 import { validateWorkoutPlacement, workoutEnd } from './training-coach';
 
 export function prepareTraining(raw: WorkoutSession, place: boolean, linkedWorkouts: WorkoutSession[], customEvents: CalendarEvent[],
@@ -18,7 +18,12 @@ export function prepareTraining(raw: WorkoutSession, place: boolean, linkedWorko
     const problem = oldEvent && !changedTime ? '' : validateWorkoutPlacement({ ...workout, scheduleEventId: oldEvent?.id }, healthBlocks, now);
     if (problem) throw new Error(problem);
     const position = positionForDate(workout.date);
-    schedule = { ...oldEvent, id: oldEvent?.id || newEventId(), title: `健身 · ${workout.title}`, note: workout.exercises || '训练计划', date: workout.date, startTime: workout.startTime, endTime: workoutEnd(workout), day: position.day, week: position.week, row: 1 };
+    const endMinutes = toMinutes(workout.startTime) + workout.duration;
+    const endDate = endMinutes >= 1440 ? shiftDate(workout.date, Math.floor(endMinutes / 1440)) : workout.date;
+    const base: Partial<CalendarEvent> & { startAt?: string; endAt?: string } = oldEvent ? { ...oldEvent } : {};
+    delete base.startAt;
+    delete base.endAt;
+    schedule = { ...base, id: oldEvent?.id || newEventId(), title: `健身 · ${workout.title}`, note: workout.exercises || '训练计划', date: workout.date, endDate, startTime: workout.startTime, endTime: workoutEnd(workout), day: position.day, week: position.week, row: 1 };
   }
   const terminal = workoutStatus(workout) !== 'planned';
   const saved = { ...workout, scheduleEventId: schedule?.id };
