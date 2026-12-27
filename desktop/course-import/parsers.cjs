@@ -15,7 +15,7 @@ function csvRows(text) {
   text = text.replace(/^\uFEFF/, '');
   const counts = new Map([',', '\t', ';', '|'].map(separator => [separator, 0]));
   let quote = false;
-  for (const char of text.split(/\r?\n/).slice(0, 8).join('\n')) {
+  for (const char of text.split(/\r\n?|\n/).slice(0, 8).join('\n')) {
     if (char === '"') quote = !quote;
     if (!quote && counts.has(char)) counts.set(char, counts.get(char) + 1);
   }
@@ -25,12 +25,15 @@ function csvRows(text) {
     const char = text[i];
     if (char === '"') { if (quote && text[i + 1] === '"') { cell += '"'; i++; } else quote = !quote; }
     else if (char === separator && !quote) { row.push(cell); cell = ''; }
-    else if (char === '\n' && !quote) { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
+    else if ((char === '\n' || char === '\r') && !quote) {
+      if (char === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    }
     else cell += char;
     if (rows.length > 5000 || row.length > 100 || cell.length > 100000) throw new Error('CSV 超过行数或单元格限制');
   }
   if (quote) throw new Error('CSV 引号未闭合，请检查原文件');
-  if (cell || row.length) rows.push([...row, cell.replace(/\r$/, '')]);
+  if (cell || row.length) rows.push([...row, cell]);
   return rows;
 }
 async function spreadsheets(buffer, source) {
