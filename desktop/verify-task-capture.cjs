@@ -7,14 +7,16 @@ const { test } = require('node:test');
 const ts = require('typescript');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
 const cache = new Map();
-function loadTs(filename) {
-  if (cache.has(filename)) return cache.get(filename).exports;
-  const loaded = { exports: {} }; cache.set(filename, loaded);
-  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+function loadTs(filename, overrides = null) {
+  if (!overrides && cache.has(filename)) return cache.get(filename).exports;
+  const loaded = { exports: {} }; if (!overrides) cache.set(filename, loaded);
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   vm.runInThisContext(`(function(exports,require,module){${code}\n})`, { filename })(loaded.exports, name => {
-    if (!name.startsWith('.')) return require(name);
-    const target = path.resolve(path.dirname(filename), name);
-    return path.extname(target) ? require(target) : loadTs(`${target}.ts`);
+    if (overrides && Object.hasOwn(overrides, name)) return overrides[name];
+    if (!name.startsWith('.') && !name.startsWith('@/')) return require(name);
+    const target = name.startsWith('@/') ? path.resolve(__dirname, '..', name.slice(2)) : path.resolve(path.dirname(filename), name);
+    if (path.extname(target)) return /\.tsx?$/.test(target) ? loadTs(target, overrides) : require(target);
+    return loadTs(fs.existsSync(`${target}.tsx`) ? `${target}.tsx` : `${target}.ts`, overrides);
   }, loaded);
   return loaded.exports;
 }
@@ -151,4 +153,145 @@ void test('existing SQLite task save rolls back on failure; no Calendar or Propo
     assert.equal(result.status, 'proposal', JSON.stringify(result)); assert.equal(result.input.taskId, task.id);
     assert.deepEqual(schema(), beforeSchema); assert.equal(store.db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
   } finally { store.close(); }
+});
+void test('task capture datetime helpers format and parse Beijing datetime-local safely without throwing', () => {
+  const { formatBeijingDatetimeLocal, parseBeijingDatetimeLocal } = loadTs(path.join(__dirname, '../components/tasks/task-capture-datetime.ts'));
+  assert.equal(formatBeijingDatetimeLocal(null), '');
+  assert.equal(formatBeijingDatetimeLocal(undefined), '');
+  assert.equal(formatBeijingDatetimeLocal(''), '');
+  assert.equal(formatBeijingDatetimeLocal('2026-10-29T15:59:59.000Z'), '2026-10-29T23:59');
+  assert.equal(formatBeijingDatetimeLocal('2026-05-01T10:00:00+08:00'), '2026-05-01T10:00');
+  assert.equal(formatBeijingDatetimeLocal('2026-05-01T10:00:30+08:00'), '2026-05-01T10:00');
+  assert.equal(formatBeijingDatetimeLocal('2026-05-01T10:00:00-05:00'), '2026-05-01T23:00');
+  assert.equal(formatBeijingDatetimeLocal('2026-12-31T18:30:00Z'), '2027-01-01T02:30');
+  assert.equal(formatBeijingDatetimeLocal('0001-01-01T00:00:00+08:00'), '0001-01-01T00:00');
+  assert.equal(formatBeijingDatetimeLocal('0000-12-31T16:00:00.000Z'), '0001-01-01T00:00');
+  assert.equal(formatBeijingDatetimeLocal('9999-12-31T23:59:00+08:00'), '9999-12-31T23:59');
+  for (const malformed of [
+    '20260-05-01T10:00:00+08:00',
+    '+020260-05-01T10:00:00+08:00',
+    '2026-05-01T10:00:30:00+08:00',
+    '2026-02-30T10:00:00+08:00',
+    '2026-02-29T10:00:00+08:00',
+    '9999-12-31T20:00:00Z',
+    '0000-12-31T15:59:00Z',
+    'not-a-date',
+    '1',
+  ]) {
+    assert.doesNotThrow(() => assert.equal(formatBeijingDatetimeLocal(malformed), '', malformed));
+  }
+
+  assert.equal(parseBeijingDatetimeLocal(''), null);
+  assert.equal(parseBeijingDatetimeLocal('2026-05-01T10:00'), '2026-05-01T10:00:00+08:00');
+  assert.equal(parseBeijingDatetimeLocal('2026-05-01T10:00:30'), '2026-05-01T10:00:30+08:00');
+  assert.equal(parseBeijingDatetimeLocal('2024-02-29T23:59'), '2024-02-29T23:59:00+08:00');
+  assert.equal(parseBeijingDatetimeLocal('0001-01-01T00:00'), '0001-01-01T00:00:00+08:00');
+  assert.equal(parseBeijingDatetimeLocal('9999-12-31T23:59'), '9999-12-31T23:59:00+08:00');
+  assert.equal(formatBeijingDatetimeLocal(parseBeijingDatetimeLocal('2026-05-01T10:00:30')), '2026-05-01T10:00');
+  for (const invalid of [
+    '20260-05-01T10:00',
+    '202600-05-01T10:00',
+    '0000-05-01T10:00',
+    '2026-02-30T10:00',
+    '2026-02-29T10:00',
+    '2026-04-31T10:00',
+    '2026-05-01T24:00',
+    '2026-05-01T10:60',
+    '2026-05-01T10:00:60',
+    '2026-05-01T10:00:30:00',
+    '2026-05-01',
+    'not-a-date',
+    '   ',
+  ]) {
+    assert.equal(parseBeijingDatetimeLocal(invalid), undefined, invalid);
+  }
+});
+void test('TaskCaptureCard bounds datetime-local and handles 5-digit years, seconds, and invalid calendar dates safely', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  let capturedInputs = [];
+  const { TaskCaptureCard } = loadTs(path.join(__dirname, '../components/tasks/TaskCaptureCard.tsx'), {
+    '@/components/ui/button': { Button: props => React.createElement('button', props) },
+    '@/components/ui/input': { Input: props => { capturedInputs.push(props); return React.createElement('input', props); } },
+  });
+  let current = { draft: { ...draft }, similar: [] };
+  const renderCard = value => {
+    capturedInputs = [];
+    const html = renderToStaticMarkup(React.createElement(TaskCaptureCard, {
+      value,
+      courses,
+      busy: false,
+      error: '',
+      onChange: next => { current = next; },
+      onSave: async () => {},
+      onChoose: () => {},
+      onCancel: () => {},
+    }));
+    const deadlineInput = capturedInputs.find(props => props.type === 'datetime-local');
+    assert.ok(deadlineInput, 'expected datetime-local input');
+    return { html, deadlineInput };
+  };
+
+  const initial = renderCard(current);
+  assert.equal(initial.deadlineInput.min, '2000-01-01T00:00');
+  assert.equal(initial.deadlineInput.max, '9999-12-31T23:59');
+  assert.equal(initial.deadlineInput.value, '2026-10-29T23:59');
+  assert.match(initial.html, /min="2000-01-01T00:00"/);
+  assert.match(initial.html, /max="9999-12-31T23:59"/);
+
+  // 5-digit year and invalid calendar date must not corrupt draft.dueAt or crash subsequent renders
+  initial.deadlineInput.onChange({ target: { value: '20260-05-01T10:00' } });
+  assert.equal(current.draft.dueAt, draft.dueAt);
+  assert.doesNotThrow(() => renderCard(current));
+
+  initial.deadlineInput.onChange({ target: { value: '2026-02-30T10:00' } });
+  assert.equal(current.draft.dueAt, draft.dueAt);
+  assert.doesNotThrow(() => renderCard(current));
+
+  // Seconds-inclusive value must normalize cleanly instead of appending ':00+08:00' twice
+  initial.deadlineInput.onChange({ target: { value: '2026-05-01T10:00:30' } });
+  assert.equal(current.draft.dueAt, '2026-05-01T10:00:30+08:00');
+  const afterSeconds = renderCard(current);
+  assert.equal(afterSeconds.deadlineInput.value, '2026-05-01T10:00');
+
+  // Standard datetime-local value and clearing the field
+  afterSeconds.deadlineInput.onChange({ target: { value: '2026-05-01T10:00' } });
+  assert.equal(current.draft.dueAt, '2026-05-01T10:00:00+08:00');
+  assert.equal(renderCard(current).deadlineInput.value, '2026-05-01T10:00');
+
+  afterSeconds.deadlineInput.onChange({ target: { value: '' } });
+  assert.equal(current.draft.dueAt, null);
+  assert.equal(renderCard(current).deadlineInput.value, '');
+});
+void test('TaskCaptureCard renders malformed draft.dueAt without throwing RangeError', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  let capturedInputs = [];
+  const { TaskCaptureCard } = loadTs(path.join(__dirname, '../components/tasks/TaskCaptureCard.tsx'), {
+    '@/components/ui/button': { Button: props => React.createElement('button', props) },
+    '@/components/ui/input': { Input: props => { capturedInputs.push(props); return React.createElement('input', props); } },
+  });
+  for (const malformed of [
+    '20260-05-01T10:00:00+08:00',
+    '2026-05-01T10:00:30:00+08:00',
+    '2026-02-30T10:00:00+08:00',
+    'invalid-date',
+    '9999-12-31T20:00:00Z',
+  ]) {
+    capturedInputs = [];
+    assert.doesNotThrow(() => {
+      renderToStaticMarkup(React.createElement(TaskCaptureCard, {
+        value: { draft: { ...draft, dueAt: malformed }, similar: [] },
+        courses,
+        busy: false,
+        error: '',
+        onChange: () => {},
+        onSave: async () => {},
+        onChoose: () => {},
+        onCancel: () => {},
+      }));
+    }, malformed);
+    const deadlineInput = capturedInputs.find(props => props.type === 'datetime-local');
+    assert.equal(deadlineInput.value, '', malformed);
+  }
 });
