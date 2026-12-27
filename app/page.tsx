@@ -450,7 +450,7 @@ export default function Home() {
     const bTime = 'location' in b ? b.time : customStart(b);
     return timeMinutes(aTime) - timeMinutes(bTime);
   });
-  const searchResults = courseEntries.filter((course) => `${course.name}${course.location}${course.teacher}${course.code}`.toLowerCase().includes(searchQuery.toLowerCase()));
+  const searchResults = visibleCourses.filter((course) => `${course.name}${course.location}${course.teacher}${course.code}`.toLowerCase().includes(searchQuery.toLowerCase()));
   const aiNeedsKey = aiConfig.endpoint.includes('api.deepseek.com') && !aiConfig.apiKey && !aiConfig.hasApiKey;
   const aiReady = Boolean(aiConfig.endpoint) && !aiNeedsKey;
   const importProvider = (() => { try { return `${aiConfig.model} · ${new URL(aiConfig.endpoint).host}`; } catch { return '当前配置的 AI Provider'; } })();
@@ -2177,7 +2177,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
         {shownModal === 'search' && <DialogContent className="qishi-dialog search-dialog">
           <DialogHeader><DialogTitle>搜索日程</DialogTitle><DialogDescription>搜索当前第 {weekNumber} 周的课程、教室、教师或课程代码。</DialogDescription></DialogHeader>
           <div className="search-field"><Search /><Input autoFocus value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="输入关键词" /></div>
-          <div className="search-results">{searchResults.map((course) => <button key={course.id} onClick={() => openCourse(course)}><i className={course.tone} /><span><strong>{course.name}</strong><small>{dayNames[course.day - 1]} · {course.time} · {course.location}</small></span><ChevronRight /></button>)}{searchQuery && !searchResults.length && <div className="mini-empty"><Search /><p>没有匹配的课程</p></div>}</div>
+          <div className="search-results">{searchResults.map((course) => <button key={course.id} onClick={() => openCourse(course, dateForWeekDay(weekNumber, course.day))}><i className={course.tone} /><span><strong>{course.name}</strong><small>{dateForWeekDay(weekNumber, course.day)} · {dayNames[course.day - 1]} · {course.time} · {course.location}</small></span><ChevronRight /></button>)}{searchQuery && !searchResults.length && <div className="mini-empty"><Search /><p>没有匹配的课程</p></div>}</div>
         </DialogContent>}
       </Dialog>
 
