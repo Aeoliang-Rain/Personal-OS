@@ -11,6 +11,7 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
   const dbPath = path.join(root, 'qishi-personal-os.sqlite');
   let store;
   let reopened;
+  let limitStore;
   try {
     const legacy = {
       tasks: [{ id: 'task-1', title: '复习', status: 'scheduled', scheduledEventId: 'event-1' }],
@@ -76,6 +77,44 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
     assert.equal(copy.readState().events.length, 3);
     assert.equal(copy.listReviews().length, 1);
     copy.close();
+
+    limitStore = await new PersonalOsStore(path.join(root, 'review-limit.sqlite')).open(path.join(root, 'missing-legacy.json'), {});
+    for (let i = 1; i <= 55; i += 1) limitStore.reviewDay('2026-09-24', `day1-v${i}`);
+    for (let i = 1; i <= 50; i += 1) limitStore.reviewDay('2026-09-25', `day2-v${i}`);
+    assert.equal(limitStore.listReviews().length, 30);
+    assert.equal(limitStore.listReviews(undefined).length, 30);
+    for (const invalidLimit of [
+      Number.NaN,
+      'abc',
+      '',
+      '   ',
+      null,
+      {},
+      [],
+      true,
+      false,
+      Symbol('limit'),
+      10n,
+      { valueOf() { throw new Error('unexpected coercion'); } },
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      'Infinity',
+      '-Infinity',
+    ]) {
+      assert.equal(limitStore.listReviews(invalidLimit).length, 30);
+    }
+    const truncated = limitStore.listReviews(2.9);
+    assert.equal(truncated.length, 2);
+    assert.deepEqual(truncated.map((item) => [item.date, item.version]), [['2026-09-25', 50], ['2026-09-25', 49]]);
+    assert.equal(limitStore.listReviews(' 3.7 ').length, 3);
+    for (const lowLimit of [0.9, 0, -0, -5, '0', '-12']) {
+      assert.equal(limitStore.listReviews(lowLimit).length, 1);
+    }
+    assert.equal(limitStore.listReviews(1).length, 1);
+    assert.equal(limitStore.listReviews(100).length, 100);
+    assert.equal(limitStore.listReviews(500).length, 100);
+    assert.equal(limitStore.listReviews('500').length, 100);
+
     for (const filename of ['package.json', 'desktop/package.json']) {
       const manifest = JSON.parse(await fs.readFile(path.join(__dirname, '..', filename), 'utf8'));
       assert(manifest.build.files.some(item =>
@@ -84,6 +123,7 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
     }
     console.log('PASS: SQLite migration, backup, rollback, linked blocks, proposal revision, focus segments, review and reopen');
   } finally {
+    limitStore?.close();
     reopened?.close();
     store?.close();
     assert(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep), 'Unsafe cleanup');

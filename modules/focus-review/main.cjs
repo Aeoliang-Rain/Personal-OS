@@ -80,7 +80,9 @@ class FocusReviewStore {
   }
 
   listReviews(limit = 30) {
-    return this.db.prepare('SELECT * FROM daily_reviews ORDER BY local_date DESC,version DESC LIMIT ?').all(Math.min(Math.max(1, limit), 100)).map((row) => ({ id: row.id, date: row.local_date, version: row.version, facts: JSON.parse(row.facts), narrative: row.narrative, createdAt: row.created_at }));
+    const parsed = typeof limit === 'number' || (typeof limit === 'string' && limit.trim() !== '') ? Number(limit) : Number.NaN;
+    const bounded = Number.isFinite(parsed) ? Math.min(Math.max(1, Math.trunc(parsed)), 100) : 30;
+    return this.db.prepare('SELECT * FROM daily_reviews ORDER BY local_date DESC,version DESC LIMIT ?').all(bounded).map((row) => ({ id: row.id, date: row.local_date, version: row.version, facts: JSON.parse(row.facts), narrative: row.narrative, createdAt: row.created_at }));
   }
 }
 module.exports = { FocusReviewStore };
