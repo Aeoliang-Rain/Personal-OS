@@ -6,7 +6,7 @@ const ts = require('typescript');
 const { PersonalOsStore } = require('./personal-os-store.cjs');
 const { parseWeekList, parseDay, DEFAULT_PERIOD_MAP, buildImportPreview } = require('./course-import/domain.mjs');
 const { courseOccurrences, courseWeekOnDate } = require('./calendar-domain.mjs');
-const { parseTable } = require('./course-import/tables.cjs');
+const { parseTable, spatialTable } = require('./course-import/tables.cjs');
 const { csvRows, decodeCsv } = require('./course-import/parsers.cjs');
 const { registerCourseImport } = require('./course-import/bridge.cjs');
 
@@ -45,6 +45,92 @@ function pass(message) { testResults.push(message); console.log(`PASS: ${message
   assert.deepEqual(csvRows('Course;Day;Period\r\n"Course;\nTwo";1;1-2'), [['Course', 'Day', 'Period'], ['Course;\nTwo', '1', '1-2']]);
   assert.equal(decodeCsv(Buffer.from('\ufeff课程,周次', 'utf16le')), '课程,周次');
   pass('merged field cells, multiple meetings and classroom changes; quoted multiline CSV and UTF-16 BOM');
+
+  const spatialTokens = (rows, xs) => rows.flatMap(([y, cells]) => cells.flatMap((text, col) => text ? [{ text, x: xs[col], y, h: 12, w: 60 }] : []));
+  const cnFieldTable = spatialTable(spatialTokens([
+    [10, ['课程名称', '星期', '节次', '教室', '教师']],
+    [30, ['高等数学', '星期一', '1-2', 'A101', '张老师']],
+    [50, ['线性代数', '星期二', '3-4', 'B202', '李老师']],
+  ], [10, 140, 220, 300, 380]), { file: 'cn-field.pdf', page: 1 });
+  assert.equal(cnFieldTable.rows.length, 3);
+  const cnFieldParsed = parseTable(cnFieldTable);
+  assert.equal(cnFieldParsed.layout, '字段表');
+  assert.equal(cnFieldParsed.rows.length, 2);
+  assert.equal(cnFieldParsed.rows[0].name, '高等数学'); assert.equal(cnFieldParsed.rows[0].day, 1);
+  assert.equal(cnFieldParsed.rows[0].startPeriod, 1); assert.equal(cnFieldParsed.rows[0].endPeriod, 2);
+  assert.equal(cnFieldParsed.rows[0].location, 'A101'); assert.equal(cnFieldParsed.rows[0].teacher, '张老师');
+  assert.equal(cnFieldParsed.rows[1].name, '线性代数'); assert.equal(cnFieldParsed.rows[1].day, 2);
+  assert.equal(cnFieldParsed.rows[1].startPeriod, 3); assert.equal(cnFieldParsed.rows[1].endPeriod, 4);
+  assert.equal(cnFieldParsed.rows[1].location, 'B202'); assert.equal(cnFieldParsed.rows[1].teacher, '李老师');
+
+  const cnClassDayTable = spatialTable(spatialTokens([
+    [10, ['课程名称', '上课星期', '节次', '教室', '教师']],
+    [30, ['大学物理', '星期三', '5-6', 'C303', '王老师']],
+    [50, ['离散数学', '星期四', '7-8', 'D404', '赵老师']],
+  ], [10, 140, 220, 300, 380]), { file: 'cn-classday.pdf', page: 1 });
+  assert.equal(cnClassDayTable.rows.length, 3);
+  const cnClassDayParsed = parseTable(cnClassDayTable);
+  assert.equal(cnClassDayParsed.layout, '字段表');
+  assert.equal(cnClassDayParsed.rows.length, 2);
+  assert.equal(cnClassDayParsed.rows[0].name, '大学物理'); assert.equal(cnClassDayParsed.rows[0].day, 3);
+  assert.equal(cnClassDayParsed.rows[1].name, '离散数学'); assert.equal(cnClassDayParsed.rows[1].day, 4);
+
+  const cnGridTable = spatialTable(spatialTokens([
+    [10, ['节次', '星期一', '星期二', '星期三']],
+    [30, ['1-2', '高等数学', '', '大学英语']],
+    [46, ['', '教学楼101', '', '外语楼201']],
+    [62, ['', '1-16周', '', '1-16周']],
+    [90, ['3-4', '', '线性代数', '']],
+    [106, ['', '', 'B202', '']],
+    [122, ['', '', '2-16周(双)', '']],
+  ], [10, 100, 250, 400]), { file: 'cn-grid.pdf', page: 1 });
+  assert.equal(cnGridTable.rows.length, 3);
+  const cnGridParsed = parseTable(cnGridTable);
+  assert.equal(cnGridParsed.layout, '周网格');
+  assert.equal(cnGridParsed.rows.length, 3);
+  assert.equal(cnGridParsed.rows[0].name, '高等数学'); assert.equal(cnGridParsed.rows[0].day, 1);
+  assert.equal(cnGridParsed.rows[0].startPeriod, 1); assert.equal(cnGridParsed.rows[0].endPeriod, 2);
+  assert.equal(cnGridParsed.rows[0].location, '教学楼101'); assert.equal(cnGridParsed.rows[0].weeksText, '1-16周');
+  assert.equal(cnGridParsed.rows[1].name, '大学英语'); assert.equal(cnGridParsed.rows[1].day, 3);
+  assert.equal(cnGridParsed.rows[1].location, '外语楼201');
+  assert.equal(cnGridParsed.rows[2].name, '线性代数'); assert.equal(cnGridParsed.rows[2].day, 2);
+  assert.equal(cnGridParsed.rows[2].startPeriod, 3); assert.equal(cnGridParsed.rows[2].endPeriod, 4);
+  assert.equal(cnGridParsed.rows[2].location, 'B202'); assert.equal(cnGridParsed.rows[2].weeksText, '2-16周(双)');
+
+  const enGridTable = spatialTable(spatialTokens([
+    [10, ['Period', 'Mon', 'Tue', 'Wed']],
+    [30, ['1-2', 'Calculus', '', '']],
+    [46, ['', 'Room 101', '', '']],
+    [62, ['', '1-16周', '', '']],
+    [90, ['3-4', '', 'Physics', '']],
+    [106, ['', '', 'Room 202', '']],
+    [122, ['', '', '1-8周', '']],
+  ], [10, 100, 250, 400]), { file: 'en-grid.pdf', page: 1 });
+  assert.equal(enGridTable.rows.length, 3);
+  const enGridParsed = parseTable(enGridTable);
+  assert.equal(enGridParsed.layout, '周网格');
+  assert.equal(enGridParsed.rows.length, 2);
+  assert.equal(enGridParsed.rows[0].name, 'Calculus'); assert.equal(enGridParsed.rows[0].day, 1);
+  assert.equal(enGridParsed.rows[0].startPeriod, 1); assert.equal(enGridParsed.rows[0].endPeriod, 2);
+  assert.equal(enGridParsed.rows[0].location, 'Room 101'); assert.equal(enGridParsed.rows[0].weeksText, '1-16周');
+  assert.equal(enGridParsed.rows[1].name, 'Physics'); assert.equal(enGridParsed.rows[1].day, 2);
+  assert.equal(enGridParsed.rows[1].startPeriod, 3); assert.equal(enGridParsed.rows[1].endPeriod, 4);
+  assert.equal(enGridParsed.rows[1].location, 'Room 202'); assert.equal(enGridParsed.rows[1].weeksText, '1-8周');
+
+  const mixedAliasGridTable = spatialTable(spatialTokens([
+    [10, ['节次', '教室', '周次', '星期一', '星期二']],
+    [30, ['1-2', '', '', '概率论', '']],
+    [46, ['', '', '', 'A101', '']],
+    [62, ['', '', '', '1-16周', '']],
+  ], [10, 80, 150, 230, 360]), { file: 'mixed-grid.pdf', page: 1 });
+  assert.equal(mixedAliasGridTable.rows.length, 2);
+  const mixedAliasGridParsed = parseTable(mixedAliasGridTable);
+  assert.equal(mixedAliasGridParsed.layout, '周网格');
+  assert.equal(mixedAliasGridParsed.rows.length, 1);
+  assert.equal(mixedAliasGridParsed.rows[0].name, '概率论'); assert.equal(mixedAliasGridParsed.rows[0].day, 1);
+  assert.equal(mixedAliasGridParsed.rows[0].startPeriod, 1); assert.equal(mixedAliasGridParsed.rows[0].endPeriod, 2);
+  assert.equal(mixedAliasGridParsed.rows[0].location, 'A101'); assert.equal(mixedAliasGridParsed.rows[0].weeksText, '1-16周');
+  pass('spatialTable preserves Chinese field tables (星期/上课星期) and merges multiline cells in Chinese/English/alias-prefixed weekly grids');
   const source = { file: 'ocr.png', contentHash: 'a'.repeat(64), recordKey: '0:0' };
   const corrected = buildImportPreview(empty, request([row('corrected', { location: 'I301', source })]));
   const repeated = buildImportPreview({ ...empty, courses: corrected.courses }, request([row('repeat', { location: '1301', source: { ...source, file: 'renamed.png' } })]));
