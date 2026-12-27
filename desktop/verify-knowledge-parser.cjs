@@ -120,6 +120,33 @@ void test('queue exposes processing, serializes jobs, discards late results afte
     return { fileHash: file.hash, title: 'test', parserType: 'txt', status: 'completed', pageCount: 1, pages: [{ pageNumber: 1, text: 'text' }] };
   });
 });
+void test('queued file retained by metadata fails cleanly when removed before drain and re-parses after re-add', async () => {
+  let release; const wait = new Promise(resolve => { release = resolve; }); let executed = 0;
+  await fixture(async ({ manager, add, source }) => {
+    const first = await add('notes.txt', 'notes');
+    const other = await add('other.txt', 'other');
+    await manager.setProfileOverride(other.hash, { category: 'note', courseName: null });
+    manager.parseFile(first.hash); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.getStatus(first.hash).status, 'processing');
+    manager.parseFile(other.hash); assert.equal(manager.getStatus(other.hash).status, 'pending');
+    await manager.removeFolder(manager.listFolders()[0].id); release(); await manager.whenIdle();
+    assert.equal(executed, 1); assert.equal(manager.getStatus(first.hash), null);
+    const orphaned = manager.getStatus(other.hash);
+    assert.equal(orphaned.status, 'failed');
+    assert.equal(orphaned.errorCode, 'NOT_INDEXED');
+    assert.equal(orphaned.errorMessage, '文件已不在资料索引中');
+    const folder = await manager.addFolder(source); await manager.scanFolder(folder.id);
+    assert.equal(manager.parseFile(other.hash).status, 'pending');
+    await manager.whenIdle();
+    assert.equal(manager.getStatus(other.hash).status, 'completed');
+    assert.equal(manager.getDocumentContent(other.hash).pages[0].text, 'text:other.txt');
+    assert.equal(executed, 2);
+  }, async file => {
+    executed++;
+    if (file.filename === 'notes.txt') await wait;
+    return { fileHash: file.hash, title: file.filename, parserType: 'txt', status: 'completed', pageCount: 1, pages: [{ pageNumber: 1, text: `text:${file.filename}` }] };
+  });
+});
 void test('v1 migration, completed cache restart, interrupted processing recovery', () => fixture(async ({ manager, add, filename }) => {
   const file = await add('notes.txt', 'notes'); await manager.close();
   let db = new DatabaseSync(filename); db.exec('DROP TABLE knowledge_document_pages; DROP TABLE knowledge_documents; PRAGMA user_version=1;'); db.close();
