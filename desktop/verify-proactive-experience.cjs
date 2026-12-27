@@ -48,6 +48,24 @@ test('ignore hides active item, keeps history and durable dedupe', async t => {
   assert.equal(selectSuggestions(f.service.getSnapshot(), false, f.clock()).length, 0); assert.equal(selectSuggestions(f.service.getSnapshot(), true, f.clock())[0].status, 'dismissed');
   const output = generateTaskRiskSuggestions(f.read(item, f.clock()).tasks, f.service, f.clock()); assert.equal(output.created.length, 0);
 });
+test('daily invitations cannot offer a time beyond expiry, and shorter policy restores same ID', async t => {
+  const f = await fixture(t);
+  f.setClock('2030-01-01T02:00:00.000Z');
+  f.enable();
+  f.store.savePatch({ tasks: [task('2030-01-02T02:00:00.000Z')] });
+  const item = generateDailyPlanningSuggestion(f.read({ type: 'daily_planning' }, f.clock()), f.service, f.clock()).created;
+  const until = '2030-01-01T03:00:00.000Z';
+  assert.throws(() => f.experience.snooze(item.id, until, checked(f.service)), /没有可用的恢复时间/);
+  assert.equal(f.service.getSuggestion(item.id).status, 'new');
+  f.service.updatePolicy({ cooldownMinutes: 30 }, checked(f.service));
+  f.experience.snooze(item.id, until, checked(f.service));
+  f.setClock(until);
+  const refreshed = f.experience.refresh(checked(f.service));
+  assert.equal(refreshed.suggestions[0].id, item.id);
+  assert.equal(refreshed.suggestions[0].status, 'new');
+  assert.equal(refreshed.ledger.length, 1);
+});
+
 test('snooze persists intent, waits for existing cooldown, refresh restores same ID only', async t => {
   const f = await fixture(t), item = f.seed(); f.service.updatePolicy({ cooldownMinutes: 60 }, checked(f.service));
   f.experience.snooze(item.id, new Date(Date.parse(f.clock()) + 30 * 60000).toISOString(), checked(f.service));
