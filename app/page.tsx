@@ -947,7 +947,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
   const deleteCustomEvent = async () => {
     if (!selectedCustom) return;
     const events = customEvents.filter(item => item.id !== selectedCustom.id);
-    const tasks = unlinkRemovedSchedule(studyTasks, selectedCustom);
+    const tasks = unlinkRemovedSchedule(studyTasks, selectedCustom, events);
     try { await commitEventChanges(events, tasks); }
     catch (error) { showNotice(error instanceof Error ? error.message : '日程删除未确认'); return; }
     setModal(null);
