@@ -12,12 +12,14 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
   class TrackedStore extends PersonalOsStore { constructor(...args) { super(...args); stores.push(this); } }
   let chosenFolder;
   let focused = 0;
+  let trashHandler = async (target) => fs.rm(target, { recursive: true, force: true });
   const testWindow = { isDestroyed: () => false, focus: () => { focused++; }, webContents: { focus: () => { focused++; } } };
   const electron = {
     app: { getPath: () => root, requestSingleInstanceLock: () => false, quit() {} },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     safeStorage: { isEncryptionAvailable: () => false },
     dialog: { showOpenDialog: async () => ({ canceled: !chosenFolder, filePaths: chosenFolder ? [chosenFolder] : [] }) },
+    shell: { trashItem: async (target) => trashHandler(target) },
     BrowserWindow: { getFocusedWindow: () => testWindow, fromWebContents: () => testWindow },
   };
   const source = await fs.readFile(path.join(__dirname, 'main.cjs'), 'utf8');
@@ -109,6 +111,119 @@ const { PersonalOsStore } = require('./personal-os-store.cjs');
   assert.deepEqual(await fs.readdir(failureRoot), []);
   assert.equal(await fs.readFile(original, 'utf8'), 'preserved');
   materialDb.exec('DROP TRIGGER m6_fail_material');
+
+  // Regression (a): import and move normalize folder paths (trailing slash, backslash, root) to match sync.
+  await mkdir(null, 'migration', '', 'week1');
+  await mkdir(null, 'migration', '', 'a');
+  await mkdir(null, 'migration', 'a', 'b');
+  const trailingImport = await drop(null, 'migration', [dropSource], 'week1/');
+  assert.equal(trailingImport.materials[0].folder, 'week1', 'import with trailing slash must store canonical folder');
+  assert.equal(
+    stores[0].readState().materials.find((entry) => entry.storedPath === trailingImport.materials[0].storedPath)?.folder,
+    'week1',
+  );
+  const backslashImport = await drop(null, 'migration', [dropSource], 'a\\b');
+  assert.equal(backslashImport.materials[0].folder, 'a/b', 'import with backslash must store canonical folder');
+  assert.equal(
+    stores[0].readState().materials.find((entry) => entry.storedPath === backslashImport.materials[0].storedPath)?.folder,
+    'a/b',
+  );
+  const move = handlers.get('qishi:material:move');
+  await move(null, trailingImport.materials[0].storedPath, 'a\\b');
+  const movedToAB = stores[0].readState().materials.find((entry) => entry.id === trailingImport.materials[0].id);
+  assert.equal(movedToAB?.folder, 'a/b', 'move with backslash must store canonical folder before sync');
+  await move(null, movedToAB.storedPath, 'week1/');
+  const movedToWeek1 = stores[0].readState().materials.find((entry) => entry.id === trailingImport.materials[0].id);
+  assert.equal(movedToWeek1?.folder, 'week1', 'move with trailing slash must store canonical folder before sync');
+  result = await sync(result.collections);
+  assert.equal(
+    result.materials.find((entry) => entry.id === trailingImport.materials[0].id)?.folder,
+    movedToWeek1.folder,
+    'normalized folder from move must match sync',
+  );
+  assert.equal(
+    result.materials.find((entry) => entry.id === backslashImport.materials[0].id)?.folder,
+    'a/b',
+    'normalized folder from import must match sync',
+  );
+  await move(null, movedToWeek1.storedPath, '');
+  const movedToRoot = stores[0].readState().materials.find((entry) => entry.id === trailingImport.materials[0].id);
+  assert.equal(movedToRoot?.folder, '', 'move to root must store empty string folder');
+  result = await sync(result.collections);
+  assert.equal(result.materials.find((entry) => entry.id === trailingImport.materials[0].id)?.folder, '');
+
+  // Regression (b): remove on an externally deleted file removes state cleanly even if trashItem throws plain Error.
+  const remove = handlers.get('qishi:material:remove');
+  const ghostImport = await drop(null, 'migration', [dropSource], 'week1');
+  const ghostPath = ghostImport.materials[0].storedPath;
+  await fs.unlink(ghostPath);
+  let trashCalls = 0;
+  trashHandler = async () => {
+    trashCalls++;
+    throw new Error('Failed to move item to trash');
+  };
+  await remove(null, ghostPath);
+  assert.equal(trashCalls, 0, 'already-deleted file should skip shell.trashItem cleanly');
+  assert.equal(
+    stores[0].readState().materials.some((entry) => entry.storedPath === ghostPath),
+    false,
+    'externally deleted file must be removed from state without rollback',
+  );
+
+  // Also verify TOCTOU race where file disappears between pre-check and trashItem rejection (plain Error without .code).
+  const raceImport = await drop(null, 'migration', [dropSource], 'week1');
+  const racePath = raceImport.materials[0].storedPath;
+  trashCalls = 0;
+  trashHandler = async (target) => {
+    trashCalls++;
+    await fs.unlink(target);
+    throw new Error('Failed to move item to trash');
+  };
+  await remove(null, racePath);
+  assert.equal(trashCalls, 1);
+  assert.equal(
+    stores[0].readState().materials.some((entry) => entry.storedPath === racePath),
+    false,
+    'race-deleted file must stay removed from state when catch lstat sees ENOENT',
+  );
+
+  // Also verify remove-folder on externally deleted collection directory with plain-Error trashItem.
+  result = await sync([...result.collections, { id: 'ghost-col', name: '临时分类', tone: 'blue' }]);
+  await fs.rmdir(path.join(libraryRoot, 'ghost-col'));
+  trashCalls = 0;
+  trashHandler = async () => {
+    trashCalls++;
+    throw new Error('Failed to move item to trash');
+  };
+  await handlers.get('qishi:material:remove-folder')(null, 'ghost-col');
+  assert.equal(trashCalls, 0);
+  assert.equal(
+    stores[0].readState().materialCollections.some((entry) => entry.id === 'ghost-col'),
+    false,
+  );
+
+  // Regression (c): remove when file still exists and trashItem throws plain Error must roll back state.
+  const lockedImport = await drop(null, 'migration', [dropSource], 'week1');
+  const lockedPath = lockedImport.materials[0].storedPath;
+  const beforeLockedRemove = stores[0].readState().materials;
+  trashCalls = 0;
+  trashHandler = async () => {
+    trashCalls++;
+    throw new Error('Permission denied: file locked');
+  };
+  await assert.rejects(() => remove(null, lockedPath), /file locked/);
+  assert.equal(trashCalls, 1);
+  assert.deepEqual(
+    stores[0].readState().materials,
+    beforeLockedRemove,
+    'failed trashItem on existing file must roll back state',
+  );
+  await fs.lstat(lockedPath);
+  trashHandler = async (target) => fs.rm(target, { recursive: true, force: true });
+  await remove(null, lockedPath);
+  assert.equal(stores[0].readState().materials.some((entry) => entry.storedPath === lockedPath), false);
+  await assert.rejects(() => fs.lstat(lockedPath), { code: 'ENOENT' });
+
   for (const store of stores) store.close();
   await fs.rm(root, { recursive: true, force: true });
   console.log('PASS: file sync, chat persistence, library relocation preserves originals and rejects occupied folders');
