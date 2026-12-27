@@ -131,7 +131,7 @@ export function updatePlanningDialogue(
   try {
     const duration = parseQuickDuration(text);
     if (duration !== undefined) {
-      const delta = text.match(/(?:再加|再多|增加|延长|多加|加上|再减|减少|缩短|少用|多用|加|减)\s*(?:[零一二两三四五六七八九十\d.]+个?)?半?(?:小时|分钟)/)?.[0];
+      const delta = text.match(/(?:再加|再多|增加|延长|多加|加上|再减|减少|缩短|少用|多用|(?<![参附追叠施更添消衰削缩增])(?:加|减))\s*(?:[零一二两三四五六七八九十\d.]+\s*个?)?\s*半?\s*(?:小时|分钟)/)?.[0];
       const relative = !!delta;
       const base = previous?.durationMinutes ?? previous?.effectiveDurationMinutes ?? previous?.draft?.durationMinutes;
       const value = relative
