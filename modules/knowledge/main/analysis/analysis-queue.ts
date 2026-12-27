@@ -16,10 +16,14 @@ export class AnalysisQueue {
     private readonly refreshCourses: () => Promise<unknown>, private readonly timeoutMs = 60000) { store.interrupt(); }
   private input(hash: string, snapshot: AnalysisSnapshot, expanded: boolean): DocumentAnalysisInput {
     const { file, folders, courses } = this.context(hash);
-    if (!file) throw new AnalysisError('NOT_INDEXED', '资料已移出索引');
-    const hints = metadataHints(file, folders, snapshot.chunks.map(chunk => chunk.text).join('\n'), courses);
-    const knownCourses = courses.filter(course => hints.contentCourses.includes(course.name) || hints.folderNames.some(folder => folder.includes(course.name) || similarCourseTitle(folder, course.name)) || file.filename.includes(course.name)).slice(0, 5).map(course => course.name);
-    return { filename: file.filename.slice(0, 200), title: snapshot.title, totalPages: snapshot.totalPages, hints, knownCourses,
+    const enabledFolders = folders.filter(folder => folder.enabled);
+    const enabledIds = new Set(enabledFolders.map(folder => folder.id));
+    const activeLocations = file?.locations.filter(location => enabledIds.has(location.sourceFolderId)) ?? [];
+    if (!file || !activeLocations.length) throw new AnalysisError('NOT_INDEXED', '资料已移出索引');
+    const activeFile: KnowledgeFile = { ...file, ...activeLocations[0], locations: activeLocations };
+    const hints = metadataHints(activeFile, enabledFolders, snapshot.chunks.map(chunk => chunk.text).join('\n'), courses);
+    const knownCourses = courses.filter(course => hints.contentCourses.includes(course.name) || hints.folderNames.some(folder => folder.includes(course.name) || similarCourseTitle(folder, course.name)) || activeFile.filename.includes(course.name)).slice(0, 5).map(course => course.name);
+    return { filename: activeFile.filename.slice(0, 200), title: snapshot.title, totalPages: snapshot.totalPages, hints, knownCourses,
       sampledPages: snapshot.sampledPages, sampledCharacters: snapshot.sampledCharacters, partial: snapshot.partial, stage: expanded ? 'expanded' : 'initial', chunks: snapshot.chunks };
   }
   enqueue(hash: string, force = false): Promise<DocumentProfileRecord> {

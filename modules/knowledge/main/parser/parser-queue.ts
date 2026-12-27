@@ -45,6 +45,7 @@ export class ParserQueue {
         this.controller = new AbortController();
         const content = await this.execute(file, this.controller.signal);
         if (this.closed) this.store.requeue(hash, attempt);
+        else if (!this.getFile(hash)) this.store.fail(hash, attempt, 'NOT_INDEXED', '文件已不在资料索引中');
         else this.store.complete(hash, attempt, content);
       } catch (error) {
         if (this.closed) this.store.requeue(hash, attempt);

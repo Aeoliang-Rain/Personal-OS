@@ -206,4 +206,37 @@ void (async () => {
     const prose = await ctx.add(['作业答案将在下周公布', '习题解答见教材附录', '课后习题解答将于周五上传', '课后作业要求', '解析几何', 'Homework solutions will be posted next week'], 'prose-only.pdf');
     assert.deepEqual(await ctx.manager.detectAssignmentSections(prose.id), []);
   }));
+  void test('paused folders block assignment detection, validation and citations while dual-copy active folder stays valid', () => fixture(async ctx => {
+    const { id, folder } = await ctx.add('Homework\n1. Explain magnetic domains', 'only-paused.pdf');
+    const [section] = await ctx.manager.detectAssignmentSections(id);
+    await ctx.manager.reviewAssignmentSection(section.id, 'confirmed');
+    await ctx.manager.setFolderEnabled(folder.id, false);
+    assert.equal(ctx.manager.validateSection(section.id).valid, false);
+    assert.equal(ctx.manager.validateSection(section.id).status, 'missing_document');
+    assert.equal(ctx.manager.getAssignmentSections(id)[0].status, 'invalid');
+    assert.throws(() => ctx.manager.detectPageCandidates(id), /索引/);
+    await assert.rejects(ctx.manager.detectAssignmentSections(id), /索引/);
+    await assert.rejects(ctx.manager.redetectAssignmentSections(id), /索引/);
+    await assert.rejects(ctx.manager.reviewAssignmentSection(section.id, 'confirmed'), /索引/);
+    await assert.rejects(ctx.manager.createAssignmentCitation(section.id), /索引/);
+    await ctx.manager.setFolderEnabled(folder.id, true);
+    assert.equal(ctx.manager.validateSection(section.id).valid, true);
+    assert.equal(ctx.manager.getAssignmentSections(id)[0].status, 'confirmed');
+    // Dual-copy: pausing one root while another active root still holds the file keeps detection and citations valid.
+    const activeRoot = path.join(path.dirname(ctx.source), 'active-copy'); fs.mkdirSync(activeRoot);
+    const activeFile = path.join(activeRoot, 'dual-homework.pdf');
+    fs.writeFileSync(path.join(ctx.source, 'paused-homework.pdf'), 'Homework\n1. Dual copy problem');
+    fs.writeFileSync(activeFile, 'Homework\n1. Dual copy problem');
+    await ctx.manager.scanFolder(folder.id);
+    const activeFolder = await ctx.manager.addFolder(activeRoot); await ctx.manager.scanFolder(activeFolder.id);
+    const dual = ctx.manager.listFiles({ folderId: activeFolder.id }).files[0];
+    ctx.manager.parseFile(dual.hash); await ctx.manager.whenIdle();
+    await ctx.manager.setFolderEnabled(folder.id, false);
+    const dualId = `document_${dual.hash}`;
+    assert.equal(ctx.manager.detectPageCandidates(dualId).length, 1);
+    const [dualSection] = await ctx.manager.detectAssignmentSections(dualId);
+    assert.equal(ctx.manager.validateSection(dualSection.id).valid, true);
+    const resolved = await ctx.manager.resolveCitation(await ctx.manager.createAssignmentCitation(dualSection.id));
+    assert.equal(resolved.valid, true); assert.equal(resolved.file.path, activeFile);
+  }));
 })().catch(error => { console.error(error); process.exitCode = 1; });

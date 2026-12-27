@@ -52,7 +52,7 @@ export class ProfileStore {
   snapshot(hash: string, expanded = false): AnalysisSnapshot {
     validateHash(hash);
     const doc = this.db.prepare(`SELECT id,title,page_count,parser_version,attempt_id,updated_at FROM knowledge_documents d WHERE file_hash=? AND status='completed'
-      AND EXISTS(SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id WHERE f.hash=d.file_hash)`).get(hash) as
+      AND EXISTS(SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id JOIN knowledge_folders k ON k.id=l.folder_id WHERE f.hash=d.file_hash AND k.enabled=1)`).get(hash) as
       { id: string; title: string; page_count: number; parser_version: string; attempt_id: string; updated_at: string } | undefined;
     if (!doc) throw new AnalysisError('NOT_PARSED', '请先完成当前文件解析');
     if (doc.parser_version !== CURRENT_PARSER_VERSION) throw new AnalysisError('PARSER_CHANGED', '解析版本已更新，请先重新解析');

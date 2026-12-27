@@ -45,7 +45,7 @@ export class AssignmentSectionDetector {
     if (typeof id !== 'string' || !/^document_[a-f0-9]{64}$/.test(id)) throw new Error('文档 ID 无效');
     return this.db.prepare('SELECT id,file_hash,parser_version,parser_type,status,page_count FROM knowledge_documents WHERE id=?').get(id) as Document | undefined;
   }
-  private active(hash: string) { return !!this.db.prepare('SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id WHERE f.hash=? LIMIT 1').get(hash); }
+  private active(hash: string) { return !!this.db.prepare('SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id JOIN knowledge_folders k ON k.id=l.folder_id WHERE f.hash=? AND k.enabled=1 LIMIT 1').get(hash); }
   private input(id: string): { doc: Document; input: AssignmentDetectionInput } {
     const doc = this.document(id);
     if (!doc || doc.status !== 'completed' || !this.active(doc.file_hash)) throw new Error('请先解析当前索引中的文件');
