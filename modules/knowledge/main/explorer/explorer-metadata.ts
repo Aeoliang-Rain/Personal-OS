@@ -32,16 +32,21 @@ export function explorerSource(
         path.join(folder.path, ...relative.slice(0, index + 1)),
       ),
     ];
-    const course = file.course.courseName;
+    const course = file.course.courseName?.trim() ?? '';
+    const exactCourse = course.normalize('NFKC').toLowerCase();
+    const normalizedCourse = normalizeCourseName(course);
     directory =
       (course &&
         candidates
-          .filter(
-            (candidate) =>
-              normalizeCourseName(path.basename(candidate)).includes(
-                normalizeCourseName(course),
-              ) || similarCourseTitle(path.basename(candidate), course),
-          )
+          .filter((candidate) => {
+            const basename = path.basename(candidate);
+            return (
+              basename.normalize('NFKC').trim().toLowerCase() === exactCourse ||
+              (normalizedCourse.length >= 2 &&
+                normalizeCourseName(basename).includes(normalizedCourse)) ||
+              similarCourseTitle(basename, course)
+            );
+          })
           .at(-1)) ||
       path.dirname(file.path);
   }

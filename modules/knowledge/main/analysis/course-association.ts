@@ -35,7 +35,11 @@ export function metadataHints(file: KnowledgeFile, folders: KnowledgeFolder[], c
     return [path.basename(root), ...path.relative(root, path.dirname(location.path)).split(/[\\/]/).filter(Boolean)];
   }))].filter(folder => folder.length <= 100 && !/^(?:资料|大学资料|大学课程资料|课程资料|资料库|课程|课件|讲义|笔记|作业|习题|答案|解答|参考(?:资料)?|试卷|考试|教材|其他|ppt|notes?|lectures?|courseware|homework|assignments?|solutions?|answers?|references?|exams?|textbooks?|others?|source|backup|备份|大[一二三四]|第.*章|\d[\d.\s-]*)$/i.test(folder)).slice(0, 8);
   const match = name.replace(/\.[^.]+$/, '').match(/^(.{2,80}?(?:物理(?:学)?|数学|化学|英语|计算机|数据结构|材料学|电路|力学|高等代数|线性代数))(?=[\s_\-第\d]|$)/);
-  const contentCourses = courses.filter(course => normalizeCourseName(content).includes(normalizeCourseName(course.name))).map(course => course.name).slice(0, 5);
+  const normalizedContent = normalizeCourseName(content);
+  const contentCourses = courses.filter(course => {
+    const key = normalizeCourseName(course.name);
+    return key.length >= 2 && normalizedContent.includes(key);
+  }).map(course => course.name).slice(0, 5);
   return { categories, folderNames, filenameCourse: match?.[1] ?? null, contentCourses };
 }
 /** Existing named courses are preferred only when evidence matches, never by catalog order. */
@@ -60,6 +64,7 @@ export function associateCourse(filename: string, hints: DeterministicHints, aiN
   const folders = [...new Set(hints.folderNames.map(value => value.trim()).filter(value => value.length >= 2))];
   if (folders.length === 1) return { courseName: folders[0], courseId: null, source: 'folder' };
   if (hints.filenameCourse) return { courseName: hints.filenameCourse, courseId: null, source: 'filename' };
-  if (hints.contentCourses.length === 1) return { courseName: hints.contentCourses[0], courseId: null, source: 'content' };
+  const contentCourses = hints.contentCourses.filter(item => normalizeCourseName(item).length >= 2);
+  if (contentCourses.length === 1) return { courseName: contentCourses[0], courseId: null, source: 'content' };
   return { courseName: aiName, courseId: null, source: aiName ? 'ai' : 'none' };
 }
