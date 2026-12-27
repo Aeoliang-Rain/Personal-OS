@@ -5,9 +5,10 @@ export const isActualWorkout = (item: WorkoutSession) => ['completed', 'partial'
 export function saveWorkoutRecord(workouts: WorkoutSession[], input: WorkoutSession, now = new Date()) {
   const problem = validateWorkout(input);
   if (problem) throw new Error(problem);
+  if (input.date.startsWith('0000-')) throw new Error('请填写训练名称、有效日期、时间和时长');
   const actualAt = Date.parse(`${input.date}T${input.startTime}:00+08:00`);
-  if (actualAt > now.getTime()) throw new Error('实际锻炼不能记录在未来，请核对日期和时间');
-  if (!isActualWorkout(input) || !Number.isFinite(input.actualDuration) || input.actualDuration! <= 0) throw new Error('请填写实际训练时长（1–360 分钟）');
+  if (!Number.isFinite(actualAt) || actualAt > now.getTime()) throw new Error('实际锻炼不能记录在未来，请核对日期和时间');
+  if (!isActualWorkout(input) || typeof input.actualDuration !== 'number' || !Number.isInteger(input.actualDuration) || input.actualDuration < 1 || input.actualDuration > 360) throw new Error('请填写实际训练时长（1–360 分钟）');
   const existing = workouts.find(item => item.id === input.id);
   // The same plan ID is reused, so repeated saves replace one observation.
   const saved: WorkoutSession = { ...input, recordKind: 'actual',
