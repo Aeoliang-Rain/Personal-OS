@@ -11,17 +11,23 @@ export type KnowledgeSession = {
   id: string;
 };
 
+// The module instance belongs to this renderer. Never retain credentials or session IDs.
+const protocolChoices = new Map<string, KnowledgeSession['mode']>();
+
 type ControlsProps = {
+  endpoint: string;
+  model: string;
   provider: string;
   busy: boolean;
   value: KnowledgeSession | null;
   onChange: (value: KnowledgeSession | null) => void;
 };
 
-export function KnowledgeControls({ provider, busy, value, onChange }: ControlsProps) {
+export function KnowledgeControls({ provider, endpoint, model, busy, value, onChange }: ControlsProps) {
+  const connection = JSON.stringify([endpoint, model]);
   if (!value) {
     return <button className="knowledge-trigger" type="button" disabled={busy}
-      onClick={() => onChange({ mode: 'native', id: crypto.randomUUID() })}>
+      onClick={() => onChange({ mode: protocolChoices.get(connection) ?? 'native', id: crypto.randomUUID() })}>
       <BookOpen size={15} aria-hidden="true" />问资料
     </button>;
   }
@@ -31,7 +37,11 @@ export function KnowledgeControls({ provider, busy, value, onChange }: ControlsP
       <BookOpen size={15} aria-hidden="true" />
       <strong>资料问答</strong>
       <select aria-label="工具调用方式" value={value.mode} disabled={busy}
-        onChange={event => onChange({ ...value, mode: event.target.value === 'json' ? 'json' : 'native' })}>
+        onChange={event => {
+          const mode = event.target.value === 'json' ? 'json' : 'native';
+          protocolChoices.set(connection, mode);
+          onChange({ ...value, mode });
+        }}>
         <option value="native">原生函数调用</option>
         <option value="json">JSON 兼容</option>
       </select>
