@@ -16,8 +16,21 @@ export function changeTaskCompletion(tasks: readonly StudyTask[], id: string, no
   return { completed, tasks: saveTask(tasks, updated) };
 }
 
-export function unlinkRemovedSchedule(tasks: readonly StudyTask[], event: { id: string; taskId?: string }) {
-  return tasks.map(task => task.id === event.taskId || task.scheduledEventId === event.id
-    ? { ...task, status: task.status === 'scheduled' ? 'inbox' as const : task.status, scheduledEventId: undefined }
-    : task);
+export function unlinkRemovedSchedule(
+  tasks: readonly StudyTask[],
+  event: { id: string; taskId?: string | null },
+  remainingEvents: readonly { id: string; taskId?: string | null }[] = [],
+) {
+  return tasks.map(task => {
+    if (task.id !== event.taskId && task.scheduledEventId !== event.id) return task;
+    const remaining = remainingEvents.filter(item => item.id !== event.id
+      && (item.taskId === task.id || (!item.taskId && item.id === task.scheduledEventId)));
+    if (remaining.length) {
+      const scheduledEventId = remaining.some(item => item.id === task.scheduledEventId)
+        ? task.scheduledEventId
+        : remaining[0].id;
+      return scheduledEventId === task.scheduledEventId ? task : { ...task, scheduledEventId };
+    }
+    return { ...task, status: task.status === 'scheduled' ? 'inbox' as const : task.status, scheduledEventId: undefined };
+  });
 }

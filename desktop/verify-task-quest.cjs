@@ -47,3 +47,100 @@ void test('deleting task preserves its calendar event while clearing the FK and 
 void test('backup import preserves quest states and metadata and rejects invalid new fields',()=>{const {validateBackupEntities}=load(path.resolve(__dirname,'../lib/backup-validation.ts'));const task={id:'t',title:'目标',status:'in_progress',project:'实验',dueAt:'2030-01-04T15:59:59Z',priority:'high'};const backup={schema:'qishi.schedule',version:1,events:[],courses:[],milestones:[],picker:[],tasks:[task]};validateBackupEntities(backup);assert.equal(backup.tasks[0].project,'实验');assert.equal(backup.tasks[0].status,'in_progress');for(const patch of [{priority:'root'},{dueAt:'2030-02-31T00:00:00Z'},{project:42}])assert.throws(()=>validateBackupEntities({...backup,tasks:[{...task,...patch}]}),/原数据未修改/);});
 
 void test('matching any full task title reuses saved context even beyond the default 30-task display limit',()=>fixture(async ctx=>{const target=ctx.task({title:'半导体复习'});ctx.store.savePatch({tasks:[...Array.from({length:35},(_,index)=>({...target,id:`other-${index}`,title:`其他目标${index}`})),target]});let reads=0;const result=await runPlanningAgent('帮我安排明天半导体复习60分钟，09:00-12:00',{now:()=>clock,readContext:query=>{reads++;return ctx.read(query);}});assert.equal(result.status,'proposal');assert.equal(result.input.taskId,target.id);assert.equal(reads,2);assert.equal(ctx.store.readState().tasks.length,36);}));
+
+void test('unlinkRemovedSchedule preserves schedule when another linked block remains and clears on the last block',()=>{
+  const {unlinkRemovedSchedule}=load(path.resolve(__dirname,'../modules/tasks/index.ts'));
+  const base=(extra={})=>({id:'t1',title:'半导体物理作业',note:'',source:'半导体物理',status:'scheduled',createdAt:clock,scheduledEventId:'e1',...extra});
+  const unrelated=base({id:'t-other',title:'其他任务',scheduledEventId:'e-other'});
+  const e1={id:'e1',taskId:'t1'};
+  const e2={id:'e2',taskId:'t1'};
+  const e3={id:'e3',taskId:'t1'};
+
+  // (a) Deleting secondary linked block keeps status:'scheduled' and original scheduledEventId.
+  const afterSecondary=unlinkRemovedSchedule([base(),unrelated],e2,[e1,{id:'e-other',taskId:'t-other'}]);
+  assert.equal(afterSecondary[0].status,'scheduled');
+  assert.equal(afterSecondary[0].scheduledEventId,'e1');
+  assert.strictEqual(afterSecondary[1],unrelated);
+
+  // Legacy primary block without taskId is also retained when secondary block is deleted.
+  const afterSecondaryWithLegacyPrimary=unlinkRemovedSchedule([base()],e2,[{id:'e1',taskId:null}]);
+  assert.equal(afterSecondaryWithLegacyPrimary[0].status,'scheduled');
+  assert.equal(afterSecondaryWithLegacyPrimary[0].scheduledEventId,'e1');
+
+  // (b) Deleting primary scheduledEventId block while secondary blocks remain keeps status:'scheduled' and switches to first remaining block.
+  const afterPrimary=unlinkRemovedSchedule([base()],e1,[e1,e2,e3]);
+  assert.equal(afterPrimary[0].status,'scheduled');
+  assert.equal(afterPrimary[0].scheduledEventId,'e2');
+
+  // Deleting legacy primary (no taskId on deleted event) while a secondary taskId block remains switches scheduledEventId.
+  const afterLegacyPrimary=unlinkRemovedSchedule([base()],{id:'e1'},[e2]);
+  assert.equal(afterLegacyPrimary[0].status,'scheduled');
+  assert.equal(afterLegacyPrimary[0].scheduledEventId,'e2');
+
+  // (c) Deleting the last linked block clears scheduledEventId and downgrades scheduled -> inbox.
+  const afterLast=unlinkRemovedSchedule([base()],e1,[{id:'e-other',taskId:'t-other'}]);
+  assert.equal(afterLast[0].status,'inbox');
+  assert.equal(afterLast[0].scheduledEventId,undefined);
+
+  // Rebound block owned by a different task must not count as remaining even if ID matched scheduledEventId.
+  const afterReboundOnly=unlinkRemovedSchedule([base({scheduledEventId:'e2'})],e1,[{id:'e2',taskId:'t-other'}]);
+  assert.equal(afterReboundOnly[0].status,'inbox');
+  assert.equal(afterReboundOnly[0].scheduledEventId,undefined);
+
+  // Non-scheduled statuses stay untouched both when another block remains and when the last block is removed.
+  for(const status of ['done','cancelled','in_progress']){
+    const kept=unlinkRemovedSchedule([base({status})],e1,[e2]);
+    assert.equal(kept[0].status,status);
+    assert.equal(kept[0].scheduledEventId,'e2');
+    const cleared=unlinkRemovedSchedule([base({status})],e1,[]);
+    assert.equal(cleared[0].status,status);
+    assert.equal(cleared[0].scheduledEventId,undefined);
+  }
+
+  // (d) Omitting 3rd argument preserves backward-compatible behavior.
+  const legacyCall=unlinkRemovedSchedule([base()],e2);
+  assert.equal(legacyCall[0].status,'inbox');
+  assert.equal(legacyCall[0].scheduledEventId,undefined);
+});
+
+void test('deleteCustomEvent passes remaining events to unlinkRemovedSchedule before committing',async ()=>{
+  const {unlinkRemovedSchedule}=load(path.resolve(__dirname,'../modules/tasks/index.ts'));
+  const source=fs.readFileSync(path.resolve(__dirname,'../app/page.tsx'),'utf8');
+  const start=source.indexOf('  const deleteCustomEvent =');
+  const end=source.indexOf('  const refreshMaterials =');
+  assert(start>=0 && end>start,'deleteCustomEvent block must exist in app/page.tsx');
+  const snippet=source.slice(start,end);
+  const runDelete=async (tasks,events,selected)=>{
+    let committed=null;
+    const scope={
+      selectedCustom:selected,
+      customEvents:events,
+      studyTasks:tasks,
+      unlinkRemovedSchedule,
+      async commitEventChanges(nextEvents,nextTasks){committed={events:nextEvents,tasks:nextTasks};},
+      setModal(){},
+      showNotice(){},
+    };
+    vm.runInNewContext(ts.transpile(`${snippet}\nglobalThis.run = deleteCustomEvent;`),scope);
+    await scope.run();
+    return committed;
+  };
+  const task={id:'t1',title:'半导体物理作业',note:'',source:'半导体物理',status:'scheduled',createdAt:clock,scheduledEventId:'e1'};
+  const e1={id:'e1',taskId:'t1',title:'块1'};
+  const e2={id:'e2',taskId:'t1',title:'块2'};
+
+  const keepPrimary=await runDelete([task],[e1,e2],e2);
+  assert.deepEqual(keepPrimary.events,[e1]);
+  assert.equal(keepPrimary.tasks[0].status,'scheduled');
+  assert.equal(keepPrimary.tasks[0].scheduledEventId,'e1');
+
+  const switchToSecondary=await runDelete([task],[e1,e2],e1);
+  assert.deepEqual(switchToSecondary.events,[e2]);
+  assert.equal(switchToSecondary.tasks[0].status,'scheduled');
+  assert.equal(switchToSecondary.tasks[0].scheduledEventId,'e2');
+
+  const clearLast=await runDelete(switchToSecondary.tasks,switchToSecondary.events,e2);
+  assert.deepEqual(clearLast.events,[]);
+  assert.equal(clearLast.tasks[0].status,'inbox');
+  assert.equal(clearLast.tasks[0].scheduledEventId,undefined);
+});
