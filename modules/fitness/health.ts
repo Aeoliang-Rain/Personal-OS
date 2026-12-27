@@ -175,9 +175,10 @@ export function normalizeWorkout(workout: WorkoutSession): WorkoutSession {
     exerciseEntries:
       workout.exerciseEntries ||
       (workout.exercises || '')
-        .split(/[、，,\n]/)
+        .split(/[、，,\r\n]/)
+        .map((name) => name.trim())
         .filter(Boolean)
-        .map((name, order) => exercise(name.trim(), order)),
+        .map((name, order) => exercise(name, order)),
   };
 }
 export function normalizeHealth(input: unknown): HealthData {

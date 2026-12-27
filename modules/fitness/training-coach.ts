@@ -228,6 +228,15 @@ function preferredWindow(input: CoachInput, duration: number, date: string) {
         Math.abs(toMinutes(b.startTime) - preferred),
     )[0];
 }
+function splitTokens(raw: string) {
+  return raw
+    .split(/[、，,\r\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+function dislikedKeys(raw: string) {
+  return splitTokens(raw).map(exerciseKey).filter(Boolean);
+}
 export function fallbackTraining(input: CoachInput): TrainingRecommendation {
   const date = shanghaiClock(input.now).date;
   const summary = dailyHealth(
@@ -303,16 +312,11 @@ export function fallbackTraining(input: CoachInput): TrainingRecommendation {
     )
     .sort((a, b) => b.date.localeCompare(a.date))[0];
   const lower = last?.workoutType === '上肢';
-  const names = input.health.preferences.preferred
-    .split(/[、，,\n]/)
-    .filter(Boolean);
+  const names = splitTokens(input.health.preferences.preferred);
   const defaults = lower
     ? ['徒手深蹲', '臀桥', '提踵']
     : ['墙壁俯卧撑', '站姿肩胛后缩', '鸟狗式'];
-  const disliked = input.health.preferences.disliked
-    .split(/[、，,\n]/)
-    .filter(Boolean)
-    .map(exerciseKey);
+  const disliked = dislikedKeys(input.health.preferences.disliked);
   let entries = [...new Set([...names, ...defaults])]
     .filter(
       (name) => !disliked.some((value) => exerciseKey(name).includes(value)),
@@ -411,10 +415,7 @@ export function parseRecommendation(
   );
   if (summary.recovery.status === 'poor' || summary.next || summary.completed)
     return base;
-  const disliked = input.health.preferences.disliked
-    .split(/[、，,\n]/)
-    .filter(Boolean)
-    .map(exerciseKey);
+  const disliked = dislikedKeys(input.health.preferences.disliked);
   if (
     entries.some((entry) =>
       disliked.some((value) => exerciseKey(entry.name).includes(value)),
