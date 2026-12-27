@@ -11,8 +11,12 @@ import {
   DOCUMENT_CATEGORY_LABELS,
   type DocumentCategory,
   type KnowledgeCourse,
-  type ProfileOverrideChange,
 } from '../contracts/analysis/analysis-types';
+import {
+  buildBatchReviewPreview,
+  reconcileEditingEntry,
+  type BatchReviewPreviewRow,
+} from './review-batch-helper';
 
 export function KnowledgeReviewEditor({
   entry,
@@ -40,7 +44,8 @@ export function KnowledgeReviewEditor({
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const id = useId(),
-    ref = useRef<HTMLElement>(null);
+    ref = useRef<HTMLElement>(null),
+    submittingRef = useRef(false);
   useEffect(() => {
     ref.current?.scrollIntoView({ block: 'nearest' });
   }, []);
@@ -76,19 +81,32 @@ export function KnowledgeReviewEditor({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) return;
+          if (submittingRef.current || busy || !entry.hash) return;
+          if (!category && !course.trim() && !unlinked) return;
+          submittingRef.current = true;
           setBusy(true);
           setError('');
-          void api
-            .setProfileOverride(entry.hash!, {
+          let request: Promise<unknown>;
+          try {
+            request = api.setProfileOverride(entry.hash, {
               category: (category as DocumentCategory) || null,
               courseName: unlinked ? '' : course.trim() || null,
-            })
-            .then(onSaved)
+            });
+          } catch {
+            submittingRef.current = false;
+            setBusy(false);
+            setError('保存未确认成功，请刷新后核对；本次输入已保留。');
+            return;
+          }
+          void Promise.resolve(request)
+            .then(() => onSaved())
             .catch(() =>
               setError('保存未确认成功，请刷新后核对；本次输入已保留。'),
             )
-            .finally(() => setBusy(false));
+            .finally(() => {
+              submittingRef.current = false;
+              setBusy(false);
+            });
         }}
       >
         <label>
@@ -193,16 +211,15 @@ export function KnowledgeReviewPanel({
     [targetCategory, setTargetCategory] = useState(''),
     [targetCourse, setTargetCourse] = useState(''),
     [targetUnlinked, setTargetUnlinked] = useState(false);
-  const [preview, setPreview] = useState<
-      { entry: ExplorerFile; change: ProfileOverrideChange | null }[] | null
-    >(null),
+  const [preview, setPreview] = useState<BatchReviewPreviewRow[] | null>(null),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
   const id = useId();
   const errorRef = useRef<HTMLParagraphElement>(null),
-    previewRef = useRef<HTMLElement>(null);
+    previewRef = useRef<HTMLElement>(null),
+    submittingRef = useRef(false);
   useEffect(() => {
     if (error) errorRef.current?.scrollIntoView({ block: 'nearest' });
   }, [error]);
@@ -227,6 +244,9 @@ export function KnowledgeReviewPanel({
         .then((next) => {
           if (active) {
             setResult(next);
+            setEditing((current) =>
+              reconcileEditingEntry(current, next.entries),
+            );
             if (offset && offset >= next.total) setOffset(0);
           }
         })
@@ -245,6 +265,7 @@ export function KnowledgeReviewPanel({
       ),
     ).values(),
   ];
+  const activeEditing = reconcileEditingEntry(editing, result?.entries);
   const changeFilter = (set: (value: string) => void, value: string) => {
     set(value);
     setOffset(0);
@@ -253,33 +274,13 @@ export function KnowledgeReviewPanel({
   };
   const selectedFiles = Object.values(selected);
   function prepare() {
+    if (busy || activeEditing) return;
     setError('');
     setPreview(
-      selectedFiles.map((entry) => {
-        const category =
-          targetCategory ||
-          (entry.categorySource === 'user' ||
-          !['other', 'unknown'].includes(entry.category)
-            ? entry.category
-            : null);
-        const courseName = targetUnlinked
-          ? ''
-          : targetCourse ||
-            entry.course.courseName ||
-            (entry.course.source === 'user' ? '' : null);
-        return {
-          entry,
-          change:
-            category || courseName !== null
-              ? {
-                  fileHash: entry.hash!,
-                  value: {
-                    category: category as DocumentCategory | null,
-                    courseName,
-                  },
-                }
-              : null,
-        };
+      buildBatchReviewPreview(selectedFiles, {
+        targetCategory,
+        targetCourse,
+        targetUnlinked,
       }),
     );
   }
@@ -302,7 +303,7 @@ export function KnowledgeReviewPanel({
       )}
       {notice && <output className="knowledge-notice">{notice}</output>}
       <fieldset
-        disabled={busy || !!preview || !!editing}
+        disabled={busy || !!preview || !!activeEditing}
         className="knowledge-review-filters"
       >
         <label>
@@ -424,7 +425,7 @@ export function KnowledgeReviewPanel({
                   {entry.course.courseName ?? '待确认'} ·{' '}
                   {entry.reviewReasons.join('；')}
                 </p>
-                {editing?.hash === entry.hash && (
+                {activeEditing?.hash === entry.hash && (
                   <KnowledgeReviewEditor
                     key={entry.hash}
                     entry={entry}
@@ -445,22 +446,33 @@ export function KnowledgeReviewPanel({
           <div className="knowledge-actions">
             <Button
               variant="outline"
-              disabled={!offset || busy}
-              onClick={() => setOffset((value) => Math.max(0, value - 25))}
+              disabled={!offset || busy || !!activeEditing}
+              onClick={() => {
+                if (busy || activeEditing) return;
+                setOffset((value) => Math.max(0, value - 25));
+              }}
             >
               上一页
             </Button>
             <span>第 {Math.floor(offset / 25) + 1} 页</span>
             <Button
               variant="outline"
-              disabled={busy || !result || offset + 25 >= result.total}
-              onClick={() => setOffset((value) => value + 25)}
+              disabled={
+                busy ||
+                !!activeEditing ||
+                !result ||
+                offset + 25 >= result.total
+              }
+              onClick={() => {
+                if (busy || activeEditing) return;
+                setOffset((value) => value + 25);
+              }}
             >
               下一页
             </Button>
           </div>
           <fieldset
-            disabled={busy || !!editing}
+            disabled={busy || !!activeEditing}
             className="knowledge-review-filters"
           >
             <label>
@@ -550,23 +562,39 @@ export function KnowledgeReviewPanel({
             <Button
               variant="outline"
               disabled={busy}
-              onClick={() => setPreview(null)}
+              onClick={() => {
+                if (submittingRef.current || busy) return;
+                setPreview(null);
+              }}
             >
               取消批量确认
             </Button>
             <Button
               disabled={busy || !preview.some((row) => row.change)}
               onClick={() => {
-                setBusy(true);
-                setError('');
+                if (submittingRef.current || busy) return;
                 const changes = preview.flatMap((row) =>
                   row.change ? [row.change] : [],
                 );
-                void api
-                  .setProfileOverrides(changes)
-                  .then((result) => {
+                if (!changes.length) return;
+                submittingRef.current = true;
+                setBusy(true);
+                setError('');
+                let request: Promise<{ updated: number }>;
+                try {
+                  request = api.setProfileOverrides(changes);
+                } catch {
+                  submittingRef.current = false;
+                  setBusy(false);
+                  setError(
+                    '保存未确认成功，请刷新后核对；没有标记为全部成功，当前选择和预览已保留。',
+                  );
+                  return;
+                }
+                void Promise.resolve(request)
+                  .then((saved) => {
                     setNotice(
-                      `已保存 ${result.updated} 份资料的人工核对，未确定字段仍待确认。`,
+                      `已保存 ${saved.updated} 份资料的人工核对，未确定字段仍待确认。`,
                     );
                     setPreview(null);
                     setSelected({});
@@ -577,7 +605,10 @@ export function KnowledgeReviewPanel({
                       '保存未确认成功，请刷新后核对；没有标记为全部成功，当前选择和预览已保留。',
                     ),
                   )
-                  .finally(() => setBusy(false));
+                  .finally(() => {
+                    submittingRef.current = false;
+                    setBusy(false);
+                  });
               }}
             >
               {busy ? '正在保存…' : '确认保存所选资料'}
