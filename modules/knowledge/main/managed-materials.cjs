@@ -186,6 +186,8 @@ function registerManagedMaterials({ app, shell, handleMaterial, loadStateFile, p
     if (!Array.isArray(sources) || !sources.length || sources.length > 50 || sources.some((source) => typeof source !== 'string' || !path.isAbsolute(source))) throw new Error('请每次拖入 1–50 个本地文件');
     await loadStateFile();
     const targetDirectory = await materialSubfolder(courseId, folder);
+    const relativeFolder = path.relative(collectionDirectory(courseId), targetDirectory);
+    const normalizedFolder = relativeFolder ? relativeFolder.split(path.sep).join('/') : '';
     await fs.mkdir(targetDirectory, { recursive: true });
     const materials = [], errors = [];
     for (const source of new Set(sources)) {
@@ -222,7 +224,7 @@ function registerManagedMaterials({ app, shell, handleMaterial, loadStateFile, p
           await fs.unlink(staged).catch(() => {});
         }
         if (!storedPath) throw new Error('同名文件过多');
-        materials.push({ id, courseId, name: path.basename(storedPath), folder, storedPath, size: stat.size, extension: path.extname(name).slice(1).toLowerCase(), addedAt: new Date().toISOString() });
+        materials.push({ id, courseId, name: path.basename(storedPath), folder: normalizedFolder, storedPath, size: stat.size, extension: path.extname(name).slice(1).toLowerCase(), addedAt: new Date().toISOString() });
       } catch { errors.push(`${path.basename(source)}：无法读取或复制`); }
     }
     return { ok: materials.length > 0, materials, errors };
@@ -303,14 +305,26 @@ function registerManagedMaterials({ app, shell, handleMaterial, loadStateFile, p
     return target;
   }
 
+  async function isMissingOnDisk(target) {
+    try {
+      await fs.lstat(target);
+      return false;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return true;
+      throw error;
+    }
+  }
+
   async function removeManagedPath(target, patch, previous) {
     const actual = await fs.realpath(target).catch(error => { if (error.code !== 'ENOENT') throw error; return target; });
     if (path.relative(target, actual)) throw new Error('无法移除经过链接的资料');
     // Keep the filesystem entry until the database accepts the change.
     await persistState(patch);
-    try { await shell.trashItem(target); }
-    catch (error) {
-      if (error.code === 'ENOENT') return;
+    try {
+      if (await isMissingOnDisk(target)) return;
+      await shell.trashItem(target);
+    } catch (error) {
+      if (error?.code === 'ENOENT' || await isMissingOnDisk(target).catch(() => false)) return;
       await persistState(previous);
       throw error;
     }
