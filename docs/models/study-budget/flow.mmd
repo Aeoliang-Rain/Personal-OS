@@ -1,0 +1,48 @@
+sequenceDiagram
+    actor User as 用户
+    participant UI as StudyBudgetPage / StudyBudgetCard
+    participant Store as studyBudgetStore
+    participant Model as model.ts
+    participant LS as localStorage (qishi-standalone-study-budget-v1)
+    participant AI as AI 对话草稿
+
+    User->>UI: 挂载页面或首页卡片
+    UI->>Store: useSyncExternalStore(subscribe, getState)
+    Store->>LS: getItem(key)
+    alt 正常快照或空存储
+        LS-->>Store: JSON / null
+        Store->>Model: validateStudyBudgetSnapshot
+        Store-->>UI: status = ready（引用稳定）
+    else JSON 损坏或结构非法
+        LS-->>Store: 损坏原始串
+        Store-->>UI: status = corrupt + rawBackup（不覆写存储）
+    end
+
+    User->>UI: 显式点击固定模板「记入本月」或提交支出
+    UI->>Store: applyTemplate / addExpense
+    Store->>Model: 校验整数分、日期与 1000 条上限
+    alt 处于 corrupt 态或校验失败
+        Store-->>UI: ok = false + 中文错误原因（原数据不变）
+    else 校验通过
+        Store->>LS: setItem(key, JSON)
+        alt 跨 realm QuotaExceededError / SecurityError
+            LS-->>Store: 抛出异常
+            Store-->>UI: ok = false（保留原快照）
+        else 写入成功
+            Store-->>UI: 通知全部订阅者刷新页面与卡片
+        end
+    end
+
+    LS-->>Store: 另一标签页触发 storage 事件
+    alt key 匹配或 key === null
+        Store->>Model: 解析并校验最新快照
+        Store-->>UI: 同步状态并重渲染
+    end
+
+    User->>AI: 点击「引用学习预算摘要」
+    AI->>Store: readStudyBudgetSummary()
+    Store->>Model: formatStudyBudgetAiSummary（无 ID / 无路径）
+    Store-->>AI: 写入可编辑对话草稿
+
+    UI->>Store: 最后一位订阅者卸载
+    Store->>LS: removeEventListener('storage')
