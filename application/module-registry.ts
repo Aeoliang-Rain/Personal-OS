@@ -19,6 +19,7 @@ import { gpaPlanner } from '../modules/gpa-planner/manifest';
 import { examSprint } from '../modules/exam-sprint/manifest';
 import { habitTracker } from '../modules/habit-tracker/manifest';
 import { courseGrades } from '../modules/course-grades/manifest';
+import { readingLog } from '../modules/reading-log/manifest';
 
 // Add self-contained modules here once for navigation, dashboard, preview and local AI context.
 export const standaloneModules: readonly StandaloneModule[] = [
@@ -26,6 +27,7 @@ export const standaloneModules: readonly StandaloneModule[] = [
   examSprint,
   habitTracker,
   courseGrades,
+  readingLog,
 ];
 
 export const rendererModules = { personalTools, character, calendar, tasks, knowledge, fitness, nutrition, assistant, preferences, suggestions, focusReview } as const;
