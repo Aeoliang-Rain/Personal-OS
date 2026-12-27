@@ -15,7 +15,7 @@ export type RuntimePorts = {
   route: (input: RouteInput, signal: AbortSignal) => Promise<Action[]>;
   execute: (input: Omit<JobInput, 'dependencies'>, sources: Dependency[]) => Promise<Outcome>;
   transfer: (request: Request, signal: AbortSignal) => Promise<Transfer | null>;
-  valid: (scope: Scope) => Promise<boolean>;
+  valid: (scope: Scope, proposal?: Proposal) => Promise<boolean>;
   current: () => boolean;
   message: (value: ChatMessage) => void;
   change: (runs: RunView[]) => void;
@@ -376,8 +376,9 @@ export class ButlerRuntime {
     const revision = run.revision;
     const checks = await Promise.all([...run.jobs.values()].map(async job => {
       const output = job.output;
-      if (!output?.result.proposal || job.staging) return;
-      if (await this.ports.valid(output.scope) === false) return { job, output };
+      const proposal = output?.result.proposal;
+      if (!output || !proposal || job.staging) return;
+      if (await this.ports.valid(output.scope, proposal) === false) return { job, output };
     }));
     if (!this.current() || this.runs.get(runId) !== run || run.revision !== revision) return 0;
     let cleared = 0;
@@ -398,7 +399,7 @@ export class ButlerRuntime {
     const proposal = output?.result.proposal;
     if (!job || !proposal || !output || job.staging || !this.current()) return false;
     const revision = run.revision;
-    if (!await this.ports.valid(output.scope) || !this.current() || job.staging || job.output !== output
+    if (!await this.ports.valid(output.scope, proposal) || !this.current() || job.staging || job.output !== output
       || run.revision !== revision || this.runs.get(runId) !== run) return false;
     // Retain the slot until the host accepts the handoff. A failed claim can be retried.
     job.staging = true;

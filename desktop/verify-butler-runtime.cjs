@@ -317,3 +317,74 @@ void test('a later modification and follow-up retain ordered user corrections wi
   assert.equal(calls[3].sources.length, 0);
   assert.notEqual(views[0].runId, runId);
 });
+
+void test('proposal-basis drift passes each proposal to valid() and reclaims 16-run slots while preserving transient retry semantics', async t => {
+  let calendarRevision = 7;
+  let offline = false;
+  const checked = [];
+  const { runtime, send, calls, views, messages } = fixture(t, {
+    async valid(scope, proposal) {
+      checked.push({ scope, proposal });
+      if (offline) throw Error('calendar read unavailable');
+      if (proposal && proposal.basis.expectedRevision !== calendarRevision) return false;
+      return true;
+    },
+  });
+  const planningDraft = id => ({
+    ...done(id),
+    proposal: { status: 'proposal', id, input: { actions: [], taskId: null, expectedRevision: 7 }, basis: { expectedRevision: 7, taskId: null, taskRevision: null } },
+  });
+  for (let i = 0; i < 16; i++) {
+    await send('plan' + i, start('plan' + i, { ...job('plan'), role: 'planning' }));
+    calls[i].reply(planningDraft('draft' + i), {});
+    await flush();
+  }
+  assert.equal(await runtime.clearInvalidProposals(views[0].runId), 0);
+  assert.ok(checked.at(-1).proposal, 'clearInvalidProposals must forward the pending proposal to valid()');
+  calendarRevision = 8;
+  const { runId } = views[0];
+  assert.equal(await runtime.offerProposal(runId, async () => assert.fail('cannot stage stale calendar proposal')), false);
+  assert.equal(checked.at(-1).proposal?.id, 'draft15');
+  await send('next', start('next'));
+  assert.equal(calls.length, 16);
+  assert.equal(views.filter(run => run.hasProposal).length, 16);
+  assert.match(messages.at(-1).text, /清理失效草案/);
+  offline = true;
+  await assert.rejects(runtime.clearInvalidProposals(runId), /calendar read unavailable/);
+  assert.equal(views.filter(run => run.hasProposal).length, 16);
+  offline = false;
+  assert.equal(await runtime.clearInvalidProposals(runId), 1);
+  assert.equal(views.filter(run => run.hasProposal).length, 15);
+  await send('next', start('next'));
+  assert.equal(calls.length, 17);
+  assert.equal(views.length, 16);
+  assert.equal(views[0].goal, 'next');
+  assert.ok(!views.some(run => run.runId === runId));
+});
+
+void test('clearInvalidProposals uses proposal-level validation to drop only stale sibling proposals', async t => {
+  const revisions = { t1: 1, t2: 1 };
+  const { runtime, send, calls, views } = fixture(t, {
+    async valid(_scope, proposal) {
+      if (!proposal) return true;
+      return revisions[proposal.basis.taskId] === proposal.basis.taskRevision;
+    },
+  });
+  const taskDraft = (id, taskId, taskRevision) => ({
+    ...done(id),
+    proposal: { status: 'proposal', id, input: { actions: [], taskId, expectedRevision: 7 }, basis: { expectedRevision: 7, taskId, taskRevision } },
+  });
+  await send('pair', start('pair', job('a'), job('b')));
+  calls[0].reply(taskDraft('p1', 't1', 1), {});
+  calls[1].reply(taskDraft('p2', 't2', 1), {});
+  await flush();
+  const { runId } = views[0];
+  revisions.t1 = 2;
+  assert.equal(await runtime.clearInvalidProposals(runId), 1);
+  assert.equal(views[0].hasProposal, true);
+  const staged = [];
+  assert.equal(await runtime.offerProposal(runId, async proposal => { staged.push(proposal.id); }), true);
+  assert.deepEqual(staged, ['p2']);
+  assert.equal(views[0].hasProposal, false);
+});
+
