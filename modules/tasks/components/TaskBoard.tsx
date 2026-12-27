@@ -7,6 +7,16 @@ import { TaskKnowledgeSource } from './TaskKnowledgeSource';
 import type { AssignmentTaskApi } from '@/modules/knowledge';
 import { TASK_FILTERS, taskMatchesFilter } from './task-board-filter';
 import type { TaskBoardFilter } from './task-board-filter';
+import {
+  TASK_BOARD_GROUPS,
+  TASK_BOARD_SORTS,
+  formatTasksMarkdown,
+  groupTasks,
+  sortTasks,
+  summarizeTaskBoard,
+  type TaskBoardGroupBy,
+  type TaskBoardSort,
+} from '../board-view';
 export type { TaskBoardFilter } from './task-board-filter';
 
 type LinkedEvent = {
@@ -43,6 +53,14 @@ const labels: Record<StudyTask['status'], string> = {
   done: '已完成',
   cancelled: '已取消',
 };
+
+function formatDurationBadge(minutes: number): string {
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+}
+
 export function TaskBoard({
   tasks,
   events,
@@ -78,6 +96,18 @@ export function TaskBoard({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [feedback, setFeedback] = useState('');
+  const [sort, setSort] = useState<TaskBoardSort>('default'),
+    [groupBy, setGroupBy] = useState<TaskBoardGroupBy>('none'),
+    [clockIso, setClockIso] = useState(() => new Date().toISOString()),
+    [markdownPreviewOpen, setMarkdownPreviewOpen] = useState(false),
+    [copyNotice, setCopyNotice] = useState('');
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const timer = window.setInterval(() => {
+      setClockIso(new Date().toISOString());
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
   const scrollRef = useRef<HTMLDivElement>(null),
     editTrigger = useRef<HTMLButtonElement | null>(null),
     editAnchor = useRef<{ card: HTMLElement; offset: number } | null>(null);
@@ -151,6 +181,35 @@ export function TaskBoard({
     }
   }
   const visible = tasks.filter((task) => taskMatchesFilter(task, filter));
+  const ordered = sortTasks(visible, sort, events, clockIso);
+  const groups = groupTasks(ordered, groupBy, courses, clockIso);
+  const summary = summarizeTaskBoard(visible, events, clockIso);
+  const exportedTasks =
+    groupBy === 'none' ? ordered : groups.flatMap((group) => group.tasks);
+  const markdownPreview = markdownPreviewOpen
+    ? formatTasksMarkdown(exportedTasks, courses)
+    : '';
+  async function copyMarkdownChecklist() {
+    const markdown = formatTasksMarkdown(exportedTasks, courses);
+    const clipboard =
+      typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        await clipboard.writeText(markdown);
+        setMarkdownPreviewOpen(false);
+        setCopyNotice(
+          exportedTasks.length
+            ? `已复制 ${exportedTasks.length} 项任务的 Markdown 清单。`
+            : '已复制空任务清单模板。',
+        );
+        return;
+      } catch {
+        // Fall through to read-only copyable preview without disturbing any active edit draft.
+      }
+    }
+    setMarkdownPreviewOpen(true);
+    setCopyNotice('无法直接写入剪贴板，已展开只读 Markdown 预览供手动复制。');
+  }
   const form = (
     <form
       className="quest-form"
@@ -289,6 +348,156 @@ export function TaskBoard({
       </div>
     </form>
   );
+  function renderTaskCard(task: StudyTask) {
+    const linked = events.filter(
+      (event) =>
+        event.taskId === task.id ||
+        (!event.taskId && event.id === task.scheduledEventId),
+    );
+    return (
+      <article
+        key={task.id}
+        className={`quest-card ${task.status}`}
+        data-task-id={task.id}
+      >
+        <header>
+          <button
+            type="button"
+            className="task-check"
+            aria-label={`${task.status === 'done' ? '重新接取' : '完成'}任务：${task.title}`}
+            disabled={
+              busy ||
+              formOpen ||
+              !['in_progress', 'done'].includes(task.status)
+            }
+            onClick={() =>
+              void run(
+                () => onComplete(task.id),
+                task.status === 'done'
+                  ? '已重新接取任务。'
+                  : '✓ 任务完成！完成记录已保留。',
+              )
+            }
+          >
+            {task.status === 'done' ? '✓' : '○'}
+          </button>
+          <h3>{task.title}</h3>
+          <span className="quest-status">
+            {labels[task.status] ?? '待接取'}
+          </span>
+        </header>
+        <p className="quest-meta">
+          {courses.find((course) => course.key === task.courseKey)?.name ||
+            task.knowledgeSource?.courseName ||
+            task.source ||
+            '个人任务'}
+          {task.source === '课程作业' && task.courseKey && ' · 课程作业'}
+          {task.project &&
+            task.project !== task.source &&
+            ` · 项目：${task.project}`}{' '}
+          ·{' '}
+          {task.priority === 'high'
+            ? '高优先级'
+            : task.priority === 'low'
+              ? '低优先级'
+              : '普通优先级'}
+        </p>
+        {task.note && <p className="quest-description">{task.note}</p>}
+        <p className="quest-meta">
+          截止：
+          {task.dueAt
+            ? new Date(task.dueAt).toLocaleString('zh-CN', {
+                timeZone: 'Asia/Shanghai',
+              })
+            : '未设置'}{' '}
+          · {linked.length ? `已有 ${linked.length} 项日程` : '尚未安排时间'}
+        </p>
+        {linked.map((event) => (
+          <button
+            key={event.id}
+            type="button"
+            className="quest-linked-event"
+            onClick={() => onViewEvent(event.id)}
+          >
+            查看关联日程：{event.date} {event.startTime}–{event.endTime}
+            {event.completed ? '（日程已完成）' : ''}
+          </button>
+        ))}
+        {task.knowledgeSource && (
+          <TaskKnowledgeSource task={task} api={sourceApi} />
+        )}
+        <div className="quest-actions">
+          {['inbox', 'ready', 'scheduled', 'blocked'].includes(task.status) && (
+            <Button
+              size="sm"
+              disabled={busy || formOpen}
+              onClick={() =>
+                void run(
+                  () => onSave({ ...task, status: 'in_progress' }),
+                  '已接取任务，开始推进。',
+                )
+              }
+            >
+              接取任务
+            </Button>
+          )}
+          {task.status === 'in_progress' && (
+            <Button
+              size="sm"
+              disabled={busy || formOpen}
+              onClick={() =>
+                void run(
+                  () => onComplete(task.id),
+                  '✓ 任务完成！完成记录已保留。',
+                )
+              }
+            >
+              完成任务
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || formOpen}
+            onClick={(event) => edit(event.currentTarget, task)}
+          >
+            编辑任务
+          </Button>
+          {!['done', 'cancelled', 'blocked'].includes(task.status) && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || formOpen}
+              onClick={() => onSchedule(task)}
+            >
+              安排时间 / AI 排期
+            </Button>
+          )}
+          {(task.courseKey ||
+            courses.some((course) => course.name === task.source)) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onLibrary(task)}
+            >
+              资料
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || formOpen}
+            onClick={() =>
+              void run(() => onDelete(task), '任务已删除。关联日程保留。')
+            }
+          >
+            删除任务
+          </Button>
+        </div>
+        {formOpen && editing?.id === task.id && form}
+      </article>
+    );
+  }
   return (
     <section className="quest-board" aria-label="任务板">
       <div className="quest-board-controls">
@@ -297,12 +506,23 @@ export function TaskBoard({
             已完成 {tasks.filter((task) => task.status === 'done').length} /{' '}
             {tasks.length} 项目标
           </span>
-          <Button
-            disabled={busy || formOpen}
-            onClick={(event) => edit(event.currentTarget)}
-          >
-            添加任务
-          </Button>
+          <div className="quest-board-toolbar-actions">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void copyMarkdownChecklist()}
+            >
+              复制 Markdown 清单
+            </Button>
+            <Button
+              type="button"
+              disabled={busy || formOpen}
+              onClick={(event) => edit(event.currentTarget)}
+            >
+              添加任务
+            </Button>
+          </div>
         </div>
         <fieldset
           className="quest-filters"
@@ -312,6 +532,7 @@ export function TaskBoard({
           {TASK_FILTERS.map(([value, label]) => (
             <button
               key={value}
+              type="button"
               aria-pressed={filter === value}
               onClick={() => onFilterChange(value)}
             >
@@ -319,8 +540,100 @@ export function TaskBoard({
             </button>
           ))}
         </fieldset>
+        <div className="quest-view-controls">
+          <fieldset
+            className="quest-control-group"
+            aria-label="任务排序方式"
+            disabled={busy || formOpen}
+          >
+            <span className="quest-control-label">排序</span>
+            {TASK_BOARD_SORTS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={sort === value}
+                onClick={() => setSort(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </fieldset>
+          <fieldset
+            className="quest-control-group"
+            aria-label="任务分组方式"
+            disabled={busy || formOpen}
+          >
+            <span className="quest-control-label">分组</span>
+            {TASK_BOARD_GROUPS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={groupBy === value}
+                onClick={() => setGroupBy(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </fieldset>
+        </div>
+        <div className="quest-summary-strip" aria-label="任务工作量摘要">
+          <span className="quest-summary-chip">当前 {summary.total} 项</span>
+          <span
+            className={`quest-summary-chip${summary.overdue > 0 ? ' is-overdue' : ''}`}
+          >
+            已逾期 {summary.overdue}
+          </span>
+          <span
+            className={`quest-summary-chip${summary.dueWithin72h > 0 ? ' is-urgent' : ''}`}
+          >
+            72小时内 {summary.dueWithin72h}
+          </span>
+          <span className="quest-summary-chip">
+            未排期 {summary.unscheduled}
+          </span>
+          <span className="quest-summary-chip">
+            高优先级 {summary.highPriority}
+          </span>
+          {summary.estimatedTaskCount > 0 ? (
+            <span className="quest-summary-chip">
+              预计 {formatDurationBadge(summary.estimatedMinutesTotal)}（
+              {summary.estimatedTaskCount} 项已估时）
+            </span>
+          ) : (
+            summary.total > 0 && (
+              <span className="quest-summary-chip">估时未填</span>
+            )
+          )}
+        </div>
+        {markdownPreviewOpen && (
+          <div className="quest-markdown-preview">
+            <div className="quest-markdown-preview-header">
+              <span>Markdown 清单预览（只读，可手动复制）</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setMarkdownPreviewOpen(false);
+                  setCopyNotice('');
+                }}
+              >
+                收起预览
+              </Button>
+            </div>
+            <textarea
+              readOnly
+              aria-label="Markdown 清单预览"
+              value={markdownPreview}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </div>
+        )}
         <div className="quest-board-message" aria-live="polite">
           {feedback && <output className="quest-feedback">{feedback}</output>}
+          {copyNotice && (
+            <output className="quest-copy-notice">{copyNotice}</output>
+          )}
           {error && !formOpen && (
             <p className="quest-error" role="alert">
               {error}
@@ -331,159 +644,25 @@ export function TaskBoard({
       <div className="quest-scroll" ref={scrollRef} aria-label="任务列表">
         <div className="quest-list">
           {formOpen && !editing && form}
-          {visible.map((task) => {
-            const linked = events.filter(
-              (event) =>
-                event.taskId === task.id ||
-                (!event.taskId && event.id === task.scheduledEventId),
-            );
-            return (
-              <article
-                key={task.id}
-                className={`quest-card ${task.status}`}
-                data-task-id={task.id}
-              >
-                <header>
-                  <button
-                    className="task-check"
-                    aria-label={`${task.status === 'done' ? '重新接取' : '完成'}任务：${task.title}`}
-                    disabled={
-                      busy ||
-                      formOpen ||
-                      !['in_progress', 'done'].includes(task.status)
-                    }
-                    onClick={() =>
-                      void run(
-                        () => onComplete(task.id),
-                        task.status === 'done'
-                          ? '已重新接取任务。'
-                          : '✓ 任务完成！完成记录已保留。',
-                      )
-                    }
+          {groupBy === 'none'
+            ? ordered.map(renderTaskCard)
+            : groups.map((group) => (
+                <section
+                  key={group.key}
+                  className="quest-group-section"
+                  aria-label={`任务分组：${group.label}`}
+                >
+                  <header
+                    className={`quest-group-heading${group.key === 'overdue' ? ' is-overdue' : ''}`}
                   >
-                    {task.status === 'done' ? '✓' : '○'}
-                  </button>
-                  <h3>{task.title}</h3>
-                  <span className="quest-status">
-                    {labels[task.status] ?? '待接取'}
-                  </span>
-                </header>
-                <p className="quest-meta">
-                  {courses.find(course => course.key === task.courseKey)?.name || task.knowledgeSource?.courseName || task.source || '个人任务'}
-                  {task.source === '课程作业' && task.courseKey && ' · 课程作业'}
-                  {task.project &&
-                    task.project !== task.source &&
-                    ` · 项目：${task.project}`}{' '}
-                  ·{' '}
-                  {task.priority === 'high'
-                    ? '高优先级'
-                    : task.priority === 'low'
-                      ? '低优先级'
-                      : '普通优先级'}
-                </p>
-                {task.note && <p className="quest-description">{task.note}</p>}
-                <p className="quest-meta">
-                  截止：
-                  {task.dueAt
-                    ? new Date(task.dueAt).toLocaleString('zh-CN', {
-                        timeZone: 'Asia/Shanghai',
-                      })
-                    : '未设置'}{' '}
-                  ·{' '}
-                  {linked.length
-                    ? `已有 ${linked.length} 项日程`
-                    : '尚未安排时间'}
-                </p>
-                {linked.map((event) => (
-                  <button
-                    key={event.id}
-                    className="quest-linked-event"
-                    onClick={() => onViewEvent(event.id)}
-                  >
-                    查看关联日程：{event.date} {event.startTime}–{event.endTime}
-                    {event.completed ? '（日程已完成）' : ''}
-                  </button>
-                ))}
-                {task.knowledgeSource && (
-                  <TaskKnowledgeSource task={task} api={sourceApi} />
-                )}
-                <div className="quest-actions">
-                  {['inbox', 'ready', 'scheduled', 'blocked'].includes(
-                    task.status,
-                  ) && (
-                    <Button
-                      size="sm"
-                      disabled={busy || formOpen}
-                      onClick={() =>
-                        void run(
-                          () => onSave({ ...task, status: 'in_progress' }),
-                          '已接取任务，开始推进。',
-                        )
-                      }
-                    >
-                      接取任务
-                    </Button>
-                  )}
-                  {task.status === 'in_progress' && (
-                    <Button
-                      size="sm"
-                      disabled={busy || formOpen}
-                      onClick={() =>
-                        void run(
-                          () => onComplete(task.id),
-                          '✓ 任务完成！完成记录已保留。',
-                        )
-                      }
-                    >
-                      完成任务
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || formOpen}
-                    onClick={(event) => edit(event.currentTarget, task)}
-                  >
-                    编辑任务
-                  </Button>
-                  {!['done', 'cancelled', 'blocked'].includes(task.status) && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || formOpen}
-                      onClick={() => onSchedule(task)}
-                    >
-                      安排时间 / AI 排期
-                    </Button>
-                  )}
-                  {(task.courseKey ||
-                    courses.some((course) => course.name === task.source)) && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => onLibrary(task)}
-                    >
-                      资料
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || formOpen}
-                    onClick={() =>
-                      void run(
-                        () => onDelete(task),
-                        '任务已删除。关联日程保留。',
-                      )
-                    }
-                  >
-                    删除任务
-                  </Button>
-                </div>
-                {formOpen && editing?.id === task.id && form}
-              </article>
-            );
-          })}
+                    <strong>{group.label}</strong>
+                    <span className="quest-group-count">
+                      {group.tasks.length}
+                    </span>
+                  </header>
+                  {group.tasks.map(renderTaskCard)}
+                </section>
+              ))}
           {!visible.length && (
             <p className="quest-empty">
               这里还没有任务。可以先记录目标，稍后再安排时间。

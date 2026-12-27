@@ -1,3 +1,4 @@
+import './components/task-board-view.css';
 export { TaskBoard } from './components/TaskBoard';
 export { TaskKnowledgeSource } from './components/TaskKnowledgeSource';
 export { HomeworkDeadlinesCard } from './components/homework-deadlines-card';
