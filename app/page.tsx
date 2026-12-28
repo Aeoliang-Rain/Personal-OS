@@ -77,7 +77,7 @@ import { dailyHealth, defaultHealth, migrateLegacyWorkoutEvents, normalizeHealth
 import { type AiJsonRequest } from '@/modules/fitness';
 import { dateForWeekDay, positionForDate, semester, shanghaiClock, expandCourses } from '@/lib/ai-schedule';
 import { slotRange, endMinutes, remainingSeconds } from '@/modules/calendar';
-import { parseQuickEvent } from '@/modules/calendar';
+import { parseQuickEvent, mergeQuickEvent } from '@/modules/calendar';
 import {
   Archive,
   CalendarDays,
@@ -882,13 +882,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
     const result = parseQuickEvent(raw, todayIso);
     if (!result) { showNotice('没有识别到日期、时间或事项，可在下方表单手动填写'); return; }
     if (result.error) { setQuickHint(result.error); showNotice(result.error); return; }
-    setEventForm((form) => ({
-      title: result.title ?? form.title,
-      note: form.note,
-      date: result.date ?? form.date,
-      startTime: result.startTime ?? form.startTime,
-      endTime: result.endTime ?? form.endTime,
-    }));
+    setEventForm((form) => mergeQuickEvent(form, result));
     const parts: string[] = [];
     if (result.matched.date && result.date) parts.push(`日期 ${result.date}`);
     if (result.matched.time && result.startTime) parts.push(`时间 ${result.startTime}–${result.endTime ?? result.startTime}`);
