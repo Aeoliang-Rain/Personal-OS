@@ -59,3 +59,20 @@ test('submitting prevents a late reply from filling the next meal', async () => 
   await running;
   assert.equal(render().mealForm.calories, '');
 });
+
+void test('editing during an estimate preserves the active trend window and macro draft', async () => {
+  const pending = Promise.withResolvers();
+  const render = dialogMock({ request: () => pending.promise });
+  render().setMealForm({ ...render().mealForm, foods: '鸡蛋' });
+  const running = render().estimateMealNutrition();
+  render().setTrendWindow(14);
+  render().updateMacroSplitField('proteinPct', '');
+  render().setMealForm({ ...render().mealForm, foods: '午餐', calories: '78' });
+  pending.resolve('{"calories":987,"protein":1,"carbs":2,"fat":3}');
+  await running;
+  const state = render();
+  assert.equal(state.mealForm.calories, '78');
+  assert.equal(state.trendSummary.windowDays, 14);
+  assert.equal(state.macroSplitDraft.proteinPct, '');
+  assert.equal(state.macroSplitValidation.valid, false);
+});
