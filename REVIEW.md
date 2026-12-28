@@ -30,12 +30,13 @@
 ```powershell
 git fetch origin main
 git fetch --no-tags origin "+refs/pull/*/head:refs/c2/snapshot/*"
+$env:C2_HOLD = '245,261' # 本地示例，按最新授权更新，只改变看板显示
 node tooling/review/review.cjs queue > ../C2-QUEUE.md
 ```
 
 也可用 `pnpm review:queue` 查看。仅获取远端信息和更新本地快照引用，不执行 PR 中的代码。目标是 main 的开放 PR 达到 500 时停止并要求分页。遇到缺失提交或查询失败应刷新，不能把不完整看板当成全部通过。
 
-按复审、初审、已批准待核验、冲突、待作者、草稿排列。同组先看高风险，再看最久未更新。复审依据最近一次要求修改时的提交与当前提交是否不同，不能替代逐条核对。重叠数字是共同变更的路径数。GitHub 的 UNKNOWN 需要再查，MERGEABLE 也不代表通过检查。看板不改变标签、权限、队列或 PR 状态。
+按复审、初审、已批准待核验、冲突、待作者、草稿、暂停排列。暂停优先于任何审核状态。同组先看高风险，再看最久未更新。复审依据最近一次要求修改时的提交与当前提交是否不同，不能替代逐条核对。重叠数字是共同变更的路径数。GitHub 的 UNKNOWN 需要再查，MERGEABLE 也不代表通过检查。看板不改变标签、权限、队列或 PR 状态。
 
 ## 联合验证
 

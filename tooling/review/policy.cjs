@@ -23,7 +23,7 @@ function assess(files) {
         /^desktop\/(?!verify-)/.test(file) || /^(package\.json|pnpm-|tsconfig|.*\.config\.)/.test(file) ||
         /^modules\/[^/]+\/(index\.|manifest\.|contracts[./])|^modules\/assistant\/.*(proposal|send-turn|agent|execut)/.test(file)) {
       mark(2, '公共接口、宿主或助手执行');
-    } else if (/\.md$|\.css$/.test(file)) {
+    } else if (/\.(md|css|mmd|puml)$/.test(file)) {
       mark(0, '文档或样式');
     } else if (modules.has(name) || /^desktop\/verify-/.test(file)) {
       mark(1, '模块逻辑或验证');
@@ -41,7 +41,7 @@ function orderTests(tests, affected) {
   return { first, rest };
 }
 
-function queue(rows) {
+function queue(rows, holds = new Set()) {
   const owners = new Map();
   for (const row of rows) for (const file of row.files) {
     if (!owners.has(file)) owners.set(file, new Set());
@@ -54,12 +54,12 @@ function queue(rows) {
     }
     const changed = row.change && row.change !== row.headRefOid;
     const pending = row.reviewDecision === 'CHANGES_REQUESTED';
-    const group = row.isDraft ? '草稿' : row.mergeable === 'CONFLICTING' ? '冲突' :
+    const group = holds.has(row.number) ? '暂停' : row.isDraft ? '草稿' : row.mergeable === 'CONFLICTING' ? '冲突' :
       pending && !changed ? '待作者' : changed && row.reviewDecision !== 'APPROVED' ? '复审' :
       row.reviewDecision === 'APPROVED' ? '已批准待核验' : '初审';
     return { ...row, ...assess(row.files), group, overlaps };
   }).sort((a,b) => {
-    const order = ['复审','初审','已批准待核验','冲突','待作者','草稿'];
+    const order = ['复审','初审','已批准待核验','冲突','待作者','草稿','暂停'];
     return order.indexOf(a.group) - order.indexOf(b.group) || b.risk - a.risk ||
       a.updatedAt.localeCompare(b.updatedAt) || a.number - b.number;
   });

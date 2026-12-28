@@ -10,7 +10,7 @@ const {paths} = require('./review.cjs');
 
 test('highest applicable tier wins, unknown paths require review', () => {
   for (const [file,tier] of [
-    ['README.md',0],['modules/fitness/health.ts',1],['app/page.tsx',2],
+    ['docs/issues/11/sequence.puml',0],['README.md',0],['modules/fitness/health.ts',1],['app/page.tsx',2],
     ['modules/tasks/contracts.ts',2],['unknown.ext',2],['desktop/preload.cjs',3],
     ['shared/ai-provider/chat-transport.ts',3],['modules/knowledge/main/knowledge-database.ts',3],
     ['.github/workflows/ci.yml',3],['application/workflows/main/agenda-owner.cjs',3],
@@ -38,6 +38,7 @@ test('review priority uses the reviewed SHA, drafts and conflicts stay separate'
   assert.deepEqual(rows.map(r=>r.group),['复审','初审','冲突','待作者','草稿']);
   assert.equal(rows[0].overlaps.get(5),1);
   assert.equal(rows[0].overlaps.has(2),false);
+  assert.equal(queue([{...item,number:42,reviewDecision:'APPROVED'}],new Set([42]))[0].group,'暂停');
 });
 test('isolated trial combines independent commits, reports conflicts and preserves HEAD',t=>{
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'c2-git-'));

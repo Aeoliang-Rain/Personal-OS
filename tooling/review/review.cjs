@@ -31,8 +31,8 @@ function readQueue() {
   if (rows.length === 500) throw Error('队列达到读取上限，请分页复核');
   return rows;
 }
-function board(rows, base) {
-  const items = queue(rows.map(row => ({ ...row, files: paths(base, row.headRefOid) })));
+function board(rows, base, holds) {
+  const items = queue(rows.map(row => ({ ...row, files: paths(base, row.headRefOid) })), holds);
   const authors = new Map();
   for (const item of items) if (!item.isDraft) authors.set(item.author, (authors.get(item.author) || 0) + 1);
   const lines = ['# Personal OS 复审队列', '',
@@ -53,7 +53,11 @@ if (require.main === module) {
   const main = git('rev-parse','refs/remotes/origin/main');
   if (command === 'queue') {
     const rows = args.length ? JSON.parse(fs.readFileSync(args[0], 'utf8')) : readQueue();
-    console.log(board(rows, main));
+    const holds = new Set((process.env.C2_HOLD || '').split(',').filter(Boolean).map(value => {
+      if (!/^\d+$/.test(value.trim())) throw Error('C2_HOLD 需要逗号分隔的 PR 编号');
+      return Number(value);
+    }));
+    console.log(board(rows, main, holds));
   } else if (command === 'trial' && args.length) {
     require('./trial.cjs').trial(main, args.map(oid));
   } else if (command === 'risk') {
