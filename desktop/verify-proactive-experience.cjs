@@ -611,3 +611,137 @@ test('SuggestionCenter resets paused after successful updatePolicy and preserves
   assert.equal(findSettings(view.tree()).props.policy.enabled, false);
   view.unmount();
 });
+
+test('updatePolicy rejects non-object inputs with SuggestionError INVALID_INPUT instead of TypeError', async t => {
+  const f = await fixture(t);
+  for (const bad of [null, undefined, [], 'bad', 42, { scenarios: null }, { scenarios: [] }]) {
+    assert.throws(
+      () => f.experience.updatePolicy(bad, checked(f.service)),
+      error => error instanceof runtime.SuggestionError && error.code === 'INVALID_INPUT',
+    );
+  }
+  assert.equal(f.reads(), 0);
+});
+test('refresh skips legacy and goal_review snoozed records without aborting later valid snoozed wakeups', async t => {
+  const f = await fixture(t);
+  f.service.updatePolicy({ enabled: true, cooldownMinutes: 0, scenarios: { task_risk: true, daily_planning: true, goal_review: true } }, checked(f.service));
+  const shortExpiry = new Date(Date.parse(f.clock()) + 6 * 3600000).toISOString();
+  const snoozeUntil = new Date(Date.parse(f.clock()) + 60000).toISOString();
+  const goal = f.service.createSuggestion({ type: 'goal_review', topicKey: 'goal-review:g1', episodeKey: 'ep1', title: '目标复盘', description: '旧复盘', expiresAt: shortExpiry }, { expectedVersion: checked(f.service).expectedVersion });
+  const legacyRisk = f.service.createSuggestion({ type: 'task_risk', topicKey: 'legacy-risk', episodeKey: 'ep1', title: '旧任务风险', description: '缺少依据', expiresAt: shortExpiry }, { expectedVersion: checked(f.service).expectedVersion });
+  const legacyDaily = f.service.createSuggestion({ type: 'daily_planning', topicKey: 'legacy-daily', episodeKey: 'ep1', title: '旧每日邀请', description: '缺少依据', expiresAt: shortExpiry }, { expectedVersion: checked(f.service).expectedVersion });
+  const deadline = new Date(Date.parse(f.clock()) + 12 * 3600000).toISOString();
+  f.store.savePatch({ tasks: [task(deadline)] });
+  const generated = generateTaskRiskSuggestions(f.read({ type: 'task_risk', taskId: 't1' }, f.clock()).tasks, f.service, f.clock());
+  assert.equal(generated.created.length, 1);
+  const valid = generated.created[0];
+  for (const record of [goal, legacyRisk, legacyDaily, valid]) f.experience.snooze(record.id, snoozeUntil, checked(f.service));
+  f.setClock(new Date(Date.parse(f.clock()) + 120000).toISOString());
+  const readsBefore = f.reads();
+  f.experience.refresh(checked(f.service));
+  assert.equal(f.service.getSuggestion(valid.id).status, 'new');
+  assert.equal(f.service.getSuggestion(goal.id).status, 'snoozed');
+  assert.equal(f.service.getSuggestion(legacyRisk.id).status, 'snoozed');
+  assert.equal(f.service.getSuggestion(legacyDaily.id).status, 'snoozed');
+  assert.equal(f.reads() - readsBefore, 1);
+  f.setClock(shortExpiry);
+  f.experience.refresh(checked(f.service));
+  assert.equal(f.service.getSuggestion(goal.id).status, 'expired');
+  assert.equal(f.service.getSuggestion(legacyRisk.id).status, 'expired');
+  assert.equal(f.service.getSuggestion(legacyDaily.id).status, 'expired');
+  assert.equal(f.service.getSuggestion(valid.id).status, 'new');
+});
+test('refresh isolates per-item INVALID_INPUT context failures while propagating unexpected read errors', async t => {
+  const f = await fixture(t);
+  f.setClock('2030-05-01T02:00:00.000Z');
+  f.service.updatePolicy({ enabled: true, cooldownMinutes: 0, scenarios: { task_risk: true, daily_planning: true } }, checked(f.service));
+  const deadline = new Date(Date.parse(f.clock()) + 12 * 3600000).toISOString();
+  f.store.savePatch({ tasks: [task(deadline)] });
+  const { created: daily } = generateDailyPlanningSuggestion(f.read({ type: 'daily_planning' }, f.clock()), f.service, f.clock());
+  assert.ok(daily);
+  const risk = generateTaskRiskSuggestions(f.read({ type: 'task_risk', taskId: 't1' }, f.clock()).tasks, f.service, f.clock()).created[0];
+  assert.ok(risk);
+  const snoozeUntil = new Date(Date.parse(f.clock()) + 60000).toISOString();
+  f.experience.snooze(daily.id, snoozeUntil, checked(f.service));
+  f.experience.snooze(risk.id, snoozeUntil, checked(f.service));
+  f.store.db.prepare("DELETE FROM documents WHERE key='courses'").run();
+  f.setClock(new Date(Date.parse(f.clock()) + 120000).toISOString());
+  f.experience.refresh(checked(f.service));
+  assert.equal(f.service.getSuggestion(daily.id).status, 'snoozed');
+  assert.equal(f.service.getSuggestion(risk.id).status, 'new');
+  const nextSnooze = new Date(Date.parse(f.clock()) + 60000).toISOString();
+  f.experience.snooze(risk.id, nextSnooze, checked(f.service));
+  f.setClock(new Date(Date.parse(f.clock()) + 120000).toISOString());
+  const failing = runtime.createProactiveExperience(f.service, () => { throw new Error('READ_FAILED'); }, () => false, f.clock);
+  assert.throws(() => failing.refresh(checked(f.service)), /READ_FAILED/);
+  assert.equal(f.service.getSuggestion(risk.id).status, 'snoozed');
+});
+test('refresh under a moving clock crossing expiresAt during draft or write expires r1 cleanly and wakes r2', async t => {
+  const makeTwo = async () => {
+    const f = await fixture(t);
+    f.setClock('2030-05-01T02:00:00.000Z');
+    f.service.updatePolicy({ enabled: true, cooldownMinutes: 0, scenarios: { task_risk: true, daily_planning: false } }, checked(f.service));
+    const d1 = new Date(Date.parse(f.clock()) + 10 * 60000).toISOString();
+    const d2 = new Date(Date.parse(f.clock()) + 12 * 3600000).toISOString();
+    f.store.savePatch({ tasks: [{ ...task(d1), id: 't1', title: '任务一' }, { ...task(d2), id: 't2', title: '任务二' }] });
+    const r1 = generateTaskRiskSuggestions(f.read({ type: 'task_risk', taskId: 't1' }, f.clock()).tasks, f.service, f.clock()).created[0];
+    const r2 = generateTaskRiskSuggestions(f.read({ type: 'task_risk', taskId: 't2' }, f.clock()).tasks, f.service, f.clock()).created[0];
+    assert.ok(r1 && r2);
+    const snoozeUntil = new Date(Date.parse(f.clock()) + 60000).toISOString();
+    f.experience.snooze(r1.id, snoozeUntil, checked(f.service));
+    f.experience.snooze(r2.id, snoozeUntil, checked(f.service));
+    f.setClock(new Date(Date.parse(f.clock()) + 2 * 60000).toISOString());
+    return { f, r1, r2 };
+  };
+  {
+    const { f, r1, r2 } = await makeTwo();
+    const movingDuringDraft = runtime.createProactiveExperience(f.service, (record, at) => {
+      const facts = f.read(record, at);
+      if (record.id === r1.id) f.setClock(r1.expiresAt);
+      return facts;
+    }, () => false, f.clock);
+    movingDuringDraft.refresh(checked(f.service));
+    assert.equal(f.service.getSuggestion(r1.id).status, 'expired');
+    assert.equal(f.service.getSuggestion(r2.id).status, 'new');
+  }
+  {
+    const { f, r1, r2 } = await makeTwo();
+    const racedService = Object.freeze({
+      ...f.service,
+      updateSuggestionStatus: (id, input, options) => {
+        if (id === r1.id && input.status === 'new') f.setClock(r1.expiresAt);
+        return f.service.updateSuggestionStatus(id, input, options);
+      },
+    });
+    const movingDuringWrite = runtime.createProactiveExperience(racedService, f.read, () => false, f.clock);
+    movingDuringWrite.refresh(checked(f.service));
+    assert.equal(f.service.getSuggestion(r1.id).status, 'expired');
+    assert.equal(f.service.getSuggestion(r2.id).status, 'new');
+  }
+  {
+    const f = await fixture(t);
+    f.setClock('2030-05-01T02:00:00.000Z');
+    f.service.updatePolicy({ enabled: true, cooldownMinutes: 0, scenarios: { task_risk: true, daily_planning: false } }, checked(f.service));
+    const d1 = new Date(Date.parse(f.clock()) + 12 * 3600000).toISOString();
+    const d2 = new Date(Date.parse(f.clock()) + 10 * 60000).toISOString();
+    f.store.savePatch({ tasks: [{ ...task(d1), id: 't1', title: '较晚任务' }] });
+    const r1 = generateTaskRiskSuggestions(f.read({ type: 'task_risk', taskId: 't1' }, f.clock()).tasks, f.service, f.clock()).created[0];
+    f.store.savePatch({ tasks: [{ ...task(d1), id: 't1', title: '较晚任务' }, { ...task(d2), id: 't2', title: '临近任务' }] });
+    const r2 = generateTaskRiskSuggestions(f.read({ type: 'task_risk', taskId: 't2' }, f.clock()).tasks, f.service, f.clock()).created[0];
+    const snoozeUntil = new Date(Date.parse(f.clock()) + 60000).toISOString();
+    f.experience.snooze(r1.id, snoozeUntil, checked(f.service));
+    f.experience.snooze(r2.id, snoozeUntil, checked(f.service));
+    f.setClock(new Date(Date.parse(f.clock()) + 2 * 60000).toISOString());
+    let r2Reads = 0;
+    const movingBeforeSecond = runtime.createProactiveExperience(f.service, (record, at) => {
+      if (record.id === r2.id) r2Reads++;
+      const facts = f.read(record, at);
+      if (record.id === r1.id) f.setClock(r2.expiresAt);
+      return facts;
+    }, () => false, f.clock);
+    movingBeforeSecond.refresh(checked(f.service));
+    assert.equal(f.service.getSuggestion(r1.id).status, 'new');
+    assert.equal(f.service.getSuggestion(r2.id).status, 'expired');
+    assert.equal(r2Reads, 0);
+  }
+});

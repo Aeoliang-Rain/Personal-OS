@@ -1,13 +1,19 @@
 import { SuggestionError } from '../types';
 import type { Suggestion, SuggestionService, SuggestionSnapshot, SuggestionUserWriteOptions } from '../types';
 import { checkScenarioPolicy, checkTopicCooldown } from '../suggestion-policy';
-import { validateSuggestionId, validateSuggestionTimestamp, validateSuggestionWriteOptions } from '../suggestion-validation';
+import { validateSuggestionId, validateSuggestionPolicyUpdate, validateSuggestionTimestamp, validateSuggestionWriteOptions } from '../suggestion-validation';
 import { detectTaskRisks } from '../task-risk/task-risk-detector';
 import { getDailyPlanningDay, validateDailyPlanningContext } from '../daily-planning/daily-planning-validation';
+import { DailyPlanningError } from '../daily-planning/types';
 import type { ProactiveFactReader, ProactivePlanningDraft } from './experience-types';
 
 function version(snapshot: SuggestionSnapshot) { return { generation: snapshot.generation, revision: snapshot.revision }; }
 function key(item: Suggestion) { return { type: item.type, topicKey: item.topicKey, episodeKey: item.episodeKey }; }
+function hasRevalidationBasis(item: Suggestion): boolean {
+  if (item.type === 'task_risk') return Boolean(item.taskId && item.taskRiskBasis);
+  if (item.type === 'daily_planning') return Boolean(item.localDate && item.dailyPlanningBasis);
+  return false;
+}
 /** User commands manage Suggestion metadata or prepare editable input; never invoke Planner. */
 export function createProactiveExperience(service: SuggestionService, readFacts: ProactiveFactReader,
   hasPendingProposal: () => boolean, now: () => string = () => new Date().toISOString()) {
@@ -42,35 +48,65 @@ export function createProactiveExperience(service: SuggestionService, readFacts:
     }
     const day = getDailyPlanningDay(clock);
     if (day.localDate !== item.localDate) throw new SuggestionError('INVALID_TRANSITION', '邀请日期已结束，请重新载入。');
-    const { basis } = validateDailyPlanningContext(facts, day);
+    let basis: ReturnType<typeof validateDailyPlanningContext>['basis'];
+    try { ({ basis } = validateDailyPlanningContext(facts, day)); }
+    catch (error) {
+      if (error instanceof DailyPlanningError) throw new SuggestionError('INVALID_INPUT', error.message);
+      throw error;
+    }
     if (!Number(basis.unfinishedTaskCount) && !Number(basis.todayEventCount)) throw new SuggestionError('INVALID_TRANSITION', '当前已没有这条邀请的事实依据，请重新载入。');
     return Object.freeze({ taskId: null, prompt: '帮我规划今天的一项安排。请先核对已有日程和待办，让我确认目标、时段与时长，再生成待确认方案。' });
   }
   return Object.freeze({
     getSnapshot: () => service.getSnapshot(),
     updatePolicy: (input: Parameters<SuggestionService['updatePolicy']>[0], options: SuggestionUserWriteOptions) => {
+      const patch = validateSuggestionPolicyUpdate(input);
       // Goal Review is not an authorized UI scene in this phase.
-      if (input.scenarios && Object.hasOwn(input.scenarios, 'goal_review')) throw new SuggestionError('INVALID_INPUT', '目标复盘暂不可授权。');
-      if (Object.hasOwn(input, 'cooldownMinutes')) throw new SuggestionError('INVALID_INPUT', '此入口不修改冷却规则。');
-      service.updatePolicy(input, options); return service.getSnapshot();
+      if (patch.scenarios && Object.hasOwn(patch.scenarios, 'goal_review')) throw new SuggestionError('INVALID_INPUT', '目标复盘暂不可授权。');
+      if (Object.hasOwn(patch, 'cooldownMinutes')) throw new SuggestionError('INVALID_INPUT', '此入口不修改冷却规则。');
+      service.updatePolicy(patch, options); return service.getSnapshot();
     },
     ignore: (id: string, options: SuggestionUserWriteOptions) => { service.updateSuggestionStatus(id, { status: 'dismissed' }, options); return service.getSnapshot(); },
     snooze: (id: string, until: string, options: SuggestionUserWriteOptions) => {
       service.updateSuggestionStatus(id, { status: 'snoozed', snoozedUntil: until }, options); return service.getSnapshot();
     },
     refresh: (options: SuggestionUserWriteOptions) => {
-      let snapshot = current(options); const clock = validateSuggestionTimestamp(now());
+      let snapshot = current(options); validateSuggestionTimestamp(now());
       service.expireSuggestions({ expectedVersion: version(snapshot) }); snapshot = service.getSnapshot();
       for (const record of snapshot.suggestions.filter(item => item.status === 'snoozed')) {
-        if (!checkScenarioPolicy(snapshot.policy, key(record)).allowed || record.expiresAt <= clock || !record.snoozedUntil || record.snoozedUntil > clock
-          || !checkTopicCooldown(snapshot, key(record), clock).allowed) continue;
+        const clock = validateSuggestionTimestamp(now());
+        if (snapshot.lastMutationAt !== null && clock < snapshot.lastMutationAt) {
+          throw new SuggestionError('CLOCK_ROLLBACK', '请核对系统时间后重新载入。');
+        }
+        if (record.expiresAt <= clock) {
+          service.updateSuggestionStatus(record.id, { status: 'expired' }, { expectedVersion: version(snapshot) });
+          snapshot = service.getSnapshot(); continue;
+        }
+        if (!checkScenarioPolicy(snapshot.policy, key(record)).allowed || !record.snoozedUntil || record.snoozedUntil > clock
+          || !checkTopicCooldown(snapshot, key(record), clock).allowed || !hasRevalidationBasis(record)) continue;
         try { draft(record, snapshot, clock); } // Revalidate before returning a deferred suggestion to the visible list.
         catch (error) {
+          if (error instanceof SuggestionError && error.code === 'INVALID_INPUT') continue;
           if (!(error instanceof SuggestionError) || error.code !== 'INVALID_TRANSITION') throw error;
           service.updateSuggestionStatus(record.id, { status: 'expired' }, { expectedVersion: version(snapshot) });
           snapshot = service.getSnapshot(); continue;
         }
-        service.updateSuggestionStatus(record.id, { status: 'new' }, { expectedVersion: version(snapshot) }); snapshot = service.getSnapshot();
+        const writeClock = validateSuggestionTimestamp(now());
+        if (snapshot.lastMutationAt !== null && writeClock < snapshot.lastMutationAt) {
+          throw new SuggestionError('CLOCK_ROLLBACK', '请核对系统时间后重新载入。');
+        }
+        if (record.expiresAt <= writeClock) {
+          service.updateSuggestionStatus(record.id, { status: 'expired' }, { expectedVersion: version(snapshot) });
+          snapshot = service.getSnapshot(); continue;
+        }
+        try {
+          service.updateSuggestionStatus(record.id, { status: 'new' }, { expectedVersion: version(snapshot) });
+        } catch (error) {
+          if (!(error instanceof SuggestionError) || error.code !== 'INVALID_TRANSITION'
+            || record.expiresAt > validateSuggestionTimestamp(now())) throw error;
+          service.updateSuggestionStatus(record.id, { status: 'expired' }, { expectedVersion: version(snapshot) });
+        }
+        snapshot = service.getSnapshot();
       }
       return snapshot;
     },
