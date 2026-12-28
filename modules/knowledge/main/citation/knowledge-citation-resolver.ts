@@ -30,15 +30,20 @@ export class KnowledgeCitationResolver {
       checks.set(source.fileHash, check);
       return check;
     }));
+    const activeEnabled = files.some(current => current?.status === 'valid')
+      ? new Set(this.getFolders().filter(folder => folder.enabled && folder.lastScanTime).map(folder => folder.id))
+      : new Set<string>();
     return sources.map<CitationResolution>((source, i) => {
       const checked = initial[i], current = files[i];
       if (!checked.valid) return checked;
       if (!current) return { ...checked, status: 'missing_document', valid: false, reason: '文件没有当前索引位置', fragment: null, pageNumber: null, sourceType: null };
       if (current.status !== 'valid') return { ...checked, ...current, valid: false, fragment: null, pageNumber: null, sourceType: null };
-      // Parser completions can run during disk I/O. Never return a previously checked fragment.
+      // Parser completions and folder pauses can run during disk I/O. Never return a previously checked fragment or paused location.
       const latest = this.store.inspect(source);
       if (!latest.valid) return latest;
-      const indexed = this.getFile(source.fileHash)?.locations.some(location => location.path === current.path);
+      const indexed = this.getFile(source.fileHash)?.locations.some(
+        location => location.path === current.path && activeEnabled.has(location.sourceFolderId),
+      );
       if (!indexed) return { ...latest, status: 'missing_document', valid: false, reason: '来源已移出索引', fragment: null, pageNumber: null, sourceType: null };
       return { ...latest, file: { path: current.path, filename: current.filename } };
     });

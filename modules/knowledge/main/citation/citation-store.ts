@@ -46,7 +46,7 @@ export class CitationStore {
     const invalid = (status: CitationResolution['status'], reason: string): CitationResolution =>
       ({ status, valid: false, reason, citation: null, file: null, pageNumber: null, sourceType: null, fragment: null });
     if (!isCitationSource(source)) return invalid('invalid_location', '引用定位信息无效');
-    const active = this.db.prepare(`SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id WHERE f.hash=? LIMIT 1`).get(source.fileHash);
+    const active = this.db.prepare(`SELECT 1 FROM knowledge_files f JOIN knowledge_file_locations l ON l.file_id=f.id JOIN knowledge_folders k ON k.id=l.folder_id AND k.enabled=1 AND k.last_scan_at IS NOT NULL WHERE f.hash=? LIMIT 1`).get(source.fileHash);
     if (!active) {
       const changed = this.db.prepare('SELECT 1 FROM knowledge_citations WHERE file_hash=? AND file_changed=1 LIMIT 1').get(source.fileHash);
       return changed ? invalid('invalid_file_changed', '原位置已索引为其他内容') : invalid('missing_document', '文件没有当前索引位置');

@@ -14,7 +14,8 @@ export async function verifyCitationSource(file: KnowledgeFile, folders: Knowled
     for (const location of file.locations.slice(0, 32)) {
       if (controller.signal.aborted) break;
       try {
-        const root = folders.find(folder => folder.id === location.sourceFolderId)?.path;
+        const folder = folders.find(item => item.id === location.sourceFolderId);
+        const root = folder?.enabled && folder.lastScanTime ? folder.path : undefined;
         if (!root) continue;
         const relative = path.relative(root, location.path);
         if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;

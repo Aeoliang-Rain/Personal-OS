@@ -231,4 +231,152 @@ void test('foreign-key validation failure rolls the complete v5 migration back',
   });
   await ctx.restart(); assert.equal((await ctx.hit()).fileHash, file.hash);
 }));
+
+void test('direct CitationStore inspect/create and explorer open reject files in a paused-only folder', () => fixture(async ctx => {
+  const { file, folder } = await ctx.add(), hit = await ctx.hit();
+  const entry = ctx.manager.browseExplorer({ folderId: folder.id, query: 'notes.txt' }).entries[0];
+  await ctx.manager.setFolderEnabled(folder.id, false);
+  const inspected = ctx.manager.database.citations.inspect(hit.source);
+  assert.equal(inspected.valid, false);
+  assert.equal(inspected.status, 'missing_document');
+  assert.equal(inspected.fragment, null);
+  assert.throws(() => ctx.manager.database.citations.create(hit.source), /无法创建引用/);
+  ctx.sql(db => assert.equal(db.prepare('SELECT count(*) AS n FROM knowledge_citations').get().n, 0));
+  await assert.rejects(ctx.manager.resolveExplorerFile(folder.id, entry.key));
+  await ctx.manager.setFolderEnabled(folder.id, true);
+  assert.equal(ctx.manager.database.citations.inspect(hit.source).valid, true);
+  assert.equal(ctx.manager.database.citations.create(hit.source).fileHash, file.hash);
+  assert.equal((await ctx.manager.resolveExplorerFile(folder.id, entry.key)).path, file.path);
+}));
+
+void test('mid-SHA-256 pause TOCTOU rejects resolveCitation, resolveSources and createCitation', () => fixture(async ctx => {
+  const { folder } = await ctx.add(), hit = await ctx.hit(), citation = await ctx.manager.createCitation(hit.source);
+  const resolver = ctx.manager.citationResolver;
+  const originalGetFile = resolver.getFile;
+  const pauseDuringHash = targetFolderId => {
+    let paused = false;
+    resolver.getFile = hash => {
+      const result = originalGetFile(hash);
+      if (!paused) {
+        paused = true;
+        ctx.manager.database.setFolderEnabled(targetFolderId, false);
+      }
+      return result;
+    };
+  };
+  try {
+    pauseDuringHash(folder.id);
+    const resolved = await ctx.manager.resolveCitation(citation);
+    assert.equal(resolved.valid, false);
+    assert.equal(resolved.status, 'missing_document');
+    assert.equal(resolved.file, null);
+    assert.equal(resolved.fragment, null);
+
+    resolver.getFile = originalGetFile;
+    await ctx.manager.setFolderEnabled(folder.id, true);
+    pauseDuringHash(folder.id);
+    const [batch] = await resolver.resolveSources([hit.source]);
+    assert.equal(batch.valid, false);
+    assert.equal(batch.status, 'missing_document');
+    assert.equal(batch.file, null);
+    assert.equal(batch.fragment, null);
+
+    resolver.getFile = originalGetFile;
+    ctx.sql(db => db.prepare('DELETE FROM knowledge_citations').run());
+    await ctx.manager.setFolderEnabled(folder.id, true);
+    pauseDuringHash(folder.id);
+    await assert.rejects(ctx.manager.createCitation(hit.source), /无法创建引用/);
+    ctx.sql(db => assert.equal(db.prepare('SELECT count(*) AS n FROM knowledge_citations').get().n, 0));
+  } finally {
+    resolver.getFile = originalGetFile;
+  }
+}));
+
+void test('mid-SHA-256 pause of one folder in a dual-copy file rejects the paused path instead of leaking it', () => fixture(async ctx => {
+  const primaryDir = path.join(ctx.root, 'aaa-primary');
+  const secondaryDir = path.join(ctx.root, 'zzz-secondary');
+  fs.mkdirSync(primaryDir);
+  fs.mkdirSync(secondaryDir);
+  const body = '第一行\n磁畴结构与能带理论。 citation source.\n第三行';
+  const primaryPath = path.join(primaryDir, 'notes.txt');
+  const secondaryPath = path.join(secondaryDir, 'secondary.txt');
+  fs.writeFileSync(primaryPath, body);
+  fs.writeFileSync(secondaryPath, body);
+  const primaryFolder = await ctx.manager.addFolder(primaryDir);
+  await ctx.manager.scanFolder(primaryFolder.id);
+  const file = ctx.manager.listFiles().files.find(item => item.filename === 'notes.txt');
+  ctx.manager.parseFile(file.hash);
+  await ctx.manager.whenIdle();
+  const secondaryFolder = await ctx.manager.addFolder(secondaryDir);
+  await ctx.manager.scanFolder(secondaryFolder.id);
+  const hit = await ctx.hit(), citation = await ctx.manager.createCitation(hit.source);
+  assert.equal(ctx.manager.database.getFile(file.hash).locations[0].sourceFolderId, primaryFolder.id);
+
+  const resolver = ctx.manager.citationResolver;
+  const originalGetFile = resolver.getFile;
+  let paused = false;
+  resolver.getFile = hash => {
+    const result = originalGetFile(hash);
+    if (!paused) {
+      paused = true;
+      ctx.manager.database.setFolderEnabled(primaryFolder.id, false);
+    }
+    return result;
+  };
+  try {
+    const midFlight = await ctx.manager.resolveCitation(citation);
+    assert.equal(midFlight.valid, false);
+    assert.equal(midFlight.status, 'missing_document');
+    assert.equal(midFlight.file, null);
+    assert.equal(midFlight.fragment, null);
+  } finally {
+    resolver.getFile = originalGetFile;
+  }
+  const afterPause = await ctx.manager.resolveCitation(citation);
+  assert.equal(afterPause.valid, true);
+  assert.equal(afterPause.file.path, secondaryPath);
+  assert.equal(afterPause.file.filename, 'secondary.txt');
+}));
+
+void test('dual-copy file with one paused folder and one enabled scanned folder resolves validly to the enabled copy only', () => fixture(async ctx => {
+  const pausedDir = path.join(ctx.root, 'aaa-paused');
+  const activeDir = path.join(ctx.root, 'zzz-active');
+  const unscannedDir = path.join(ctx.root, 'zzz-unscanned');
+  fs.mkdirSync(pausedDir);
+  fs.mkdirSync(activeDir);
+  fs.mkdirSync(unscannedDir);
+  const body = '第一行\n磁畴结构与能带理论。 citation source.\n第三行';
+  const pausedPath = path.join(pausedDir, 'notes.txt');
+  const activePath = path.join(activeDir, 'active-copy.txt');
+  fs.writeFileSync(pausedPath, body);
+  fs.writeFileSync(activePath, body);
+  const pausedFolder = await ctx.manager.addFolder(pausedDir);
+  await ctx.manager.scanFolder(pausedFolder.id);
+  const file = ctx.manager.listFiles().files.find(item => item.filename === 'notes.txt');
+  ctx.manager.parseFile(file.hash);
+  await ctx.manager.whenIdle();
+  const activeFolder = await ctx.manager.addFolder(activeDir);
+  await ctx.manager.scanFolder(activeFolder.id);
+  await ctx.manager.addFolder(unscannedDir);
+  const hit = await ctx.hit(), citation = await ctx.manager.createCitation(hit.source);
+
+  await ctx.manager.setFolderEnabled(pausedFolder.id, false);
+  assert.equal(ctx.manager.database.citations.inspect(hit.source).valid, true);
+  const resolved = await ctx.manager.resolveCitation(citation);
+  assert.equal(resolved.valid, true);
+  assert.equal(resolved.file.path, activePath);
+  assert.equal(resolved.file.filename, 'active-copy.txt');
+  const [batch] = await ctx.manager.citationResolver.resolveSources([hit.source]);
+  assert.equal(batch.valid, true);
+  assert.equal(batch.file.path, activePath);
+
+  await ctx.manager.setFolderEnabled(activeFolder.id, false);
+  assert.equal(ctx.manager.database.citations.inspect(hit.source).valid, false);
+  assert.throws(() => ctx.manager.database.citations.create(hit.source), /无法创建引用/);
+  const noneEnabled = await ctx.manager.resolveCitation(citation);
+  assert.equal(noneEnabled.valid, false);
+  assert.equal(noneEnabled.status, 'missing_document');
+  assert.equal(noneEnabled.file, null);
+  assert.equal(noneEnabled.fragment, null);
+}));
 })().catch(error => { console.error(error); process.exitCode = 1; });
