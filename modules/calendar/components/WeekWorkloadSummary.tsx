@@ -12,7 +12,6 @@ import {
   analyzeWeekWorkload,
   type DeepWorkSlot,
 } from '../week-analytics';
-import './week-workload-summary.css';
 
 const DEEP_WORK_PRESETS = [60, 90, 120, 180] as const;
 const INITIAL_VISIBLE_SLOTS = 8;

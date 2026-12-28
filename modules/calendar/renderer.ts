@@ -1,4 +1,5 @@
 import './components/semester-holidays.css';
+import './components/week-workload-summary.css';
 export { CourseScheduleImport } from './components/CourseScheduleImport';
 export { CourseMetadataEditor } from './components/CourseMetadataEditor';
 export { CalendarWeek, type CalendarWeekProps } from './components/CalendarWeek';
