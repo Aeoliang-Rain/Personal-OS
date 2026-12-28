@@ -424,11 +424,19 @@ void test('duplicate copies across enabled folders rank by course attribution pr
     ]);
     const mathSearch = await ranked.knowledgeTool({ name: 'knowledge_search', args: { queries: ['微积分'], course: '高等数学' } });
     assert.equal(mathSearch.data.count, 1);
-    assert.equal(mathSearch.evidence[0].title, '高数课件.txt');
+    assert.equal(mathSearch.evidence[0].title, 'temp.txt');
+    assert.deepEqual(
+      (await ranked.checkKnowledgeContext({ citationIds: [], sources: [mathSearch.evidence[0].source] })).sourceTitles,
+      ['temp.txt'],
+    );
     assert.match(mathSearch.evidence[0].text, /微积分/);
     const sharedSearch = await ranked.knowledgeTool({ name: 'knowledge_search', args: { queries: ['麦克斯韦'], course: '高等数学' } });
     assert.equal(sharedSearch.data.count, 1);
-    assert.equal(sharedSearch.evidence[0].title, 'shared-math.txt');
+    assert.equal(sharedSearch.evidence[0].title, 'shared-phys.txt');
+    assert.deepEqual(
+      (await ranked.checkKnowledgeContext({ citationIds: [], sources: [sharedSearch.evidence[0].source] })).sourceTitles,
+      ['shared-phys.txt'],
+    );
     assert.match(sharedSearch.evidence[0].text, /麦克斯韦/);
 
     // Explicit folderId filtering in searchDocuments still respects the requested folder, while model tools reject folderId.
