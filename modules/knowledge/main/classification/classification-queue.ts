@@ -63,7 +63,13 @@ export class ClassificationQueue {
             this.closed ? 'INTERRUPTED' : 'TIMEOUT', this.closed ? '分类已中断，请手动重试' : 'AI 分类超时，请稍后重试')), { once: true });
         });
         timer = setTimeout(() => controller.abort(), this.timeoutMs);
-        const response = await Promise.race([this.provider.classify(input, job.profile, controller.signal), aborted]);
+        const response = await Promise.race([this.provider.classify(input, job.profile, controller.signal, () => {
+          if (this.closed || controller.signal.aborted) {
+            throw new ClassificationError(this.closed ? 'INTERRUPTED' : 'TIMEOUT',
+              this.closed ? '分类已中断，请手动重试' : 'AI 分类超时，请稍后重试');
+          }
+          this.requireActive(job.record.fileHash);
+        }), aborted]);
         if (this.closed) continue;
         this.requireActive(job.record.fileHash);
         const result = validateClassificationResult(response.result, input);

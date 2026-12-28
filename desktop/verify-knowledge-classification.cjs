@@ -450,3 +450,132 @@ void test('dual-copy file succeeds when one folder is paused and another enabled
   assert.equal(ctx.requests.length, 1);
 }));
 
+void test('pausing the only folder or cited removal while classify() awaits getAiConfig blocks fetcher with NOT_INDEXED and zero sends', async () => {
+  let activeConfig = null;
+  let configReads = 0;
+  let secondConfigStarted = false;
+  let releaseSecondConfig = null;
+  let fetchCount = 0;
+  await fixture(async ctx => {
+    activeConfig = { ...ctx.config };
+    const text = '配置读取期间暂停唯一目录的资料。';
+    const file = await ctx.add(text, 'pause-during-classify-config.txt');
+    const folder = ctx.manager.listFolders()[0];
+
+    await ctx.manager.classifyFile(file.hash);
+    await until(() => secondConfigStarted);
+    await ctx.manager.setFolderEnabled(folder.id, false);
+    assert.equal(ctx.manager.listFolders().find(item => item.id === folder.id).enabled, false);
+    assert.equal(fetchCount, 0);
+
+    releaseSecondConfig();
+    await ctx.manager.whenIdle();
+    assert.equal(ctx.manager.listFolders().find(item => item.id === folder.id).enabled, false);
+    assert.equal(fetchCount, 0);
+    const pausedResult = ctx.manager.getClassification(file.hash).suggestion;
+    assert.equal(pausedResult.status, 'failed');
+    assert.equal(pausedResult.errorCode, 'NOT_INDEXED');
+    assert.equal(pausedResult.result, null);
+
+    // Also verify cited folder removal during the second getAiConfig blocks fetcher with NOT_INDEXED.
+    await ctx.manager.setFolderEnabled(folder.id, true);
+    await ctx.manager.createCitation({
+      fileHash: file.hash,
+      documentId: `document_${file.hash}`,
+      parserVersion: ctx.manager.getStatus(file.hash).parserVersion,
+      pageNumber: 1,
+      locator: { kind: 'line_range', startOffset: 0, endOffset: Array.from(text).length, offsetUnit: 'unicode-codepoint', startLine: 1, endLine: 1 },
+      contentFingerprint: createHash('sha256').update(text.replace(/\r\n?/g, '\n').normalize('NFC')).digest('hex'),
+    });
+    configReads = 0;
+    secondConfigStarted = false;
+    releaseSecondConfig = null;
+
+    await ctx.manager.classifyFile(file.hash);
+    await until(() => secondConfigStarted);
+    await ctx.manager.removeFolder(folder.id);
+    assert.equal(ctx.manager.listFolders().length, 0);
+    assert.equal(fetchCount, 0);
+
+    releaseSecondConfig();
+    await ctx.manager.whenIdle();
+    assert.equal(fetchCount, 0);
+    const removedResult = ctx.manager.getClassification(file.hash).suggestion;
+    assert.equal(removedResult.status, 'failed');
+    assert.equal(removedResult.errorCode, 'NOT_INDEXED');
+    assert.equal(removedResult.result, null);
+    assert.equal(ctx.requests.length, 0);
+  }, {
+    getAiConfig: async () => {
+      assert(activeConfig, 'getAiConfig called before fixture setup');
+      configReads++;
+      if (configReads === 2) {
+        secondConfigStarted = true;
+        await new Promise(resolve => { releaseSecondConfig = resolve; });
+      }
+      return { ...activeConfig };
+    },
+    classificationFetch: async (_url, init) => {
+      fetchCount++;
+      const payload = JSON.parse(init.body);
+      const input = JSON.parse(payload.messages[1].content);
+      return new Response(JSON.stringify({
+        model: 'fixture-stub-model',
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(suggested(input)) } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+});
+
+void test('dual-copy file still sends and succeeds when one folder is paused while classify() awaits getAiConfig', async () => {
+  let activeConfig = null;
+  let configReads = 0;
+  let secondConfigStarted = false;
+  let releaseSecondConfig = null;
+  let fetchCount = 0;
+  await fixture(async ctx => {
+    activeConfig = { ...ctx.config };
+    const sharedText = '双副本异步配置资料：暂停一个目录时另一启用目录仍允许分类。';
+    const file = await ctx.add(sharedText, 'dual-config-a.txt');
+    const folderA = ctx.manager.listFolders()[0];
+    const secondSource = path.join(path.dirname(ctx.source), 'source-b');
+    fs.mkdirSync(secondSource);
+    fs.writeFileSync(path.join(secondSource, 'dual-config-b.txt'), sharedText);
+    const folderB = await ctx.manager.addFolder(secondSource);
+    await ctx.manager.scanFolder(folderB.id);
+
+    await ctx.manager.classifyFile(file.hash);
+    await until(() => secondConfigStarted);
+    await ctx.manager.setFolderEnabled(folderA.id, false);
+    assert.equal(ctx.manager.listFolders().find(item => item.id === folderA.id).enabled, false);
+    assert.equal(ctx.manager.listFolders().find(item => item.id === folderB.id).enabled, true);
+    assert.equal(fetchCount, 0);
+
+    releaseSecondConfig();
+    await ctx.manager.whenIdle();
+    assert.equal(fetchCount, 1);
+    const completed = ctx.manager.getClassification(file.hash).suggestion;
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.result.category, 'notes');
+    assert.equal(ctx.requests.length, 0);
+  }, {
+    getAiConfig: async () => {
+      assert(activeConfig, 'getAiConfig called before fixture setup');
+      configReads++;
+      if (configReads === 2) {
+        secondConfigStarted = true;
+        await new Promise(resolve => { releaseSecondConfig = resolve; });
+      }
+      return { ...activeConfig };
+    },
+    classificationFetch: async (_url, init) => {
+      fetchCount++;
+      const payload = JSON.parse(init.body);
+      const input = JSON.parse(payload.messages[1].content);
+      return new Response(JSON.stringify({
+        model: 'fixture-stub-model',
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(suggested(input)) } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+});
