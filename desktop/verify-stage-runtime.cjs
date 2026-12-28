@@ -44,7 +44,7 @@ function copyDesktopFiles(targetDesktopDir) {
   }
 }
 
-test('stageAgendaRuntime stages every module and workflow runtime file declared in package manifests', () => {
+void test('stageAgendaRuntime stages every module and workflow runtime file declared in package manifests', () => {
   const staged = fs.mkdtempSync(path.join(os.tmpdir(), 'qishi-stage-runtime-manifest-'));
   try {
     stageAgendaRuntime(staged);
@@ -74,7 +74,7 @@ test('stageAgendaRuntime stages every module and workflow runtime file declared 
   }
 });
 
-test('isolated staged desktop copy loads personal-os-store.cjs and main-process module entrypoints cleanly', async () => {
+void test('isolated staged desktop copy loads personal-os-store.cjs and main-process module entrypoints cleanly', async () => {
   const staged = fs.mkdtempSync(path.join(os.tmpdir(), 'qishi-stage-runtime-load-'));
   let store = null;
   try {

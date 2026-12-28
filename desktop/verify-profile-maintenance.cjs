@@ -92,7 +92,7 @@ async function loadMaintenanceWithFs(overrides) {
   return moduleObject.exports;
 }
 
-test('backupProfile rejects destination overlapping custom managedRoot without creating any staging directory', async () => {
+void test('backupProfile rejects destination overlapping custom managedRoot without creating any staging directory', async () => {
   const root = await makeTempRoot();
   try {
     const profile = path.join(root, 'profile');
@@ -155,7 +155,7 @@ test('backupProfile rejects destination overlapping custom managedRoot without c
   }
 });
 
-test('backupProfile cleans up .xike-backup-* staging directory on mid-copy or DB version failure', async () => {
+void test('backupProfile cleans up .xike-backup-* staging directory on mid-copy or DB version failure', async () => {
   const root = await makeTempRoot();
   try {
     // (b1) Mid-copy failure inside copyTree after staging dir and SQLite backups were created
@@ -203,7 +203,7 @@ test('backupProfile cleans up .xike-backup-* staging directory on mid-copy or DB
   }
 });
 
-test('restoreProfile cleans up .xike-restore-* staging directory on publish, mid-copy, and DB rewrite failures', async () => {
+void test('restoreProfile cleans up .xike-restore-* staging directory on publish, mid-copy, and DB rewrite failures', async () => {
   const root = await makeTempRoot();
   try {
     const profile = path.join(root, 'source-profile');
@@ -304,7 +304,7 @@ test('restoreProfile cleans up .xike-restore-* staging directory on publish, mid
   }
 });
 
-test('backupProfile and restoreProfile happy path leaves no leftover staging directories', async () => {
+void test('backupProfile and restoreProfile happy path leaves no leftover staging directories', async () => {
   const root = await makeTempRoot();
   try {
     const profile = path.join(root, 'profile');

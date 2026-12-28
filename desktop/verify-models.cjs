@@ -77,14 +77,14 @@ function createSyntheticRepo(root, modules) {
   writeFiles(root, files);
 }
 
-test('module models and the IPC index match the source tree', async () => {
+void test('module models and the IPC index match the source tree', async () => {
   const { checkModels } = await import('../docs/models/check.mjs');
   const summary = checkModels();
   assert.match(summary, /^\d+ modules, \d+ diagram files, \d+ inline diagrams, \d+ local links, \d+ invoke, \d+ on$/);
   console.log(summary);
 });
 
-test('resolveManifestFile supports manifest.ts, manifest.tsx, and reports missing manifests clearly', async () => {
+void test('resolveManifestFile supports manifest.ts, manifest.tsx, and reports missing manifests clearly', async () => {
   const { resolveManifestFile } = await import('../docs/models/check.mjs');
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-os-models-'));
   try {
@@ -110,7 +110,7 @@ test('resolveManifestFile supports manifest.ts, manifest.tsx, and reports missin
   }
 });
 
-test('checkModels accepts both manifest.ts and standalone manifest.tsx and reports missing manifests cleanly', async () => {
+void test('checkModels accepts both manifest.ts and standalone manifest.tsx and reports missing manifests cleanly', async () => {
   const { checkModels } = await import('../docs/models/check.mjs');
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-os-models-'));
   try {
