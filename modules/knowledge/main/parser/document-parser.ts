@@ -55,7 +55,8 @@ function stripNul(value: string): string {
 export async function parseDocument(file: ParserFile, options: ParserOptions = {}): Promise<DocumentContent> {
   const source = await readSource(file);
   const type = parserType(source.extension);
-  const fallbackTitle = stripNul(file.filename.replace(/\.[^.]+$/, '').slice(0, 1000));
+  const cleanFilename = stripNul(file.filename);
+  const fallbackTitle = (cleanFilename.replace(/\.[^.]+$/, '') || cleanFilename).slice(0, 1000);
   let parsed;
   switch (type) {
     case 'pdf': parsed = await parsePdf(source.data, fallbackTitle, options); break;

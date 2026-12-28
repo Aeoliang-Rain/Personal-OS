@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -21,7 +22,8 @@ function loadTs(filename) {
     if (!name.startsWith('.')) return require(name);
     const resolved = path.resolve(path.dirname(filename), name);
     if (/\.tsx?$/.test(resolved)) return loadTs(resolved);
-    return path.extname(resolved) ? require(resolved) : loadTs(`${resolved}.ts`);
+    if (path.extname(resolved)) return require(resolved);
+    return fs.existsSync(`${resolved}.ts`) ? loadTs(`${resolved}.ts`) : loadTs(path.join(resolved, 'index.ts'));
   }, loadedModule);
   return loadedModule.exports;
 }
@@ -560,5 +562,163 @@ void test('malformed UTF-8, odd-length UTF-16 and invalid OOXML XML throw Docume
   assert.equal(manager.getStatus(oddPptxFile.hash).errorCode, 'INVALID_DOCUMENT');
   assert.equal(manager.getStatus(oddPptxFile.hash).errorMessage, 'Office 文档 XML 编码无效');
   assert.equal(manager.getDocumentContent(oddPptxFile.hash).pages.length, 0);
+}));
+void test('rescheduling failed or outdated document updates parserType and title cleanly', async () => {
+  let attempt = 0;
+  await fixture(async ({ manager, add, source }) => {
+    const file = await add('old.txt', 'same content for reparse');
+    await parsed(manager, file);
+    const firstFailed = manager.getStatus(file.hash);
+    assert.equal(firstFailed.status, 'failed');
+    assert.equal(firstFailed.parserType, 'txt');
+    assert.equal(firstFailed.title, 'old');
+
+    fs.renameSync(path.join(source, 'old.txt'), path.join(source, 'new_notes.md'));
+    await manager.scanFolder(manager.listFolders()[0].id);
+    const updatedFile = manager.listFiles().files[0];
+    assert.equal(updatedFile.hash, file.hash);
+    assert.equal(updatedFile.filename, 'new_notes.md');
+    assert.equal(updatedFile.extension, 'md');
+
+    const retryPending = manager.parseFile(file.hash);
+    assert.equal(retryPending.status, 'pending');
+    assert.equal(retryPending.parserType, 'markdown');
+    assert.equal(retryPending.title, 'new_notes');
+    await manager.whenIdle();
+    const secondFailed = manager.getStatus(file.hash);
+    assert.equal(secondFailed.status, 'failed');
+    assert.equal(secondFailed.parserType, 'markdown');
+    assert.equal(secondFailed.title, 'new_notes');
+
+    const completed = await parsed(manager, updatedFile);
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.parserType, 'markdown');
+    assert.equal(completed.title, 'new_notes');
+  }, async file => {
+    attempt++;
+    if (attempt <= 2) throw new Error(`transient parse failure #${attempt}`);
+    return {
+      fileHash: file.hash,
+      title: 'new_notes',
+      parserType: 'markdown',
+      status: 'completed',
+      pageCount: 1,
+      pages: [{ pageNumber: 1, text: 'same content for reparse' }],
+    };
+  });
+
+  await fixture(async ({ manager, add, source, filename }) => {
+    const file = await add('old.txt', '# Markdown heading\nbody');
+    const initial = await parsed(manager, file);
+    assert.equal(initial.status, 'completed');
+    assert.equal(initial.parserType, 'txt');
+    assert.equal(initial.title, 'old');
+
+    const db = new DatabaseSync(filename);
+    try {
+      db.prepare("UPDATE knowledge_documents SET parser_version='document-parser-v0' WHERE file_hash=?").run(file.hash);
+    } finally { db.close(); }
+
+    fs.renameSync(path.join(source, 'old.txt'), path.join(source, 'new_notes.md'));
+    await manager.scanFolder(manager.listFolders()[0].id);
+
+    const reparsing = manager.parseFile(file.hash);
+    assert.equal(reparsing.status, 'pending');
+    assert.equal(reparsing.parserType, 'markdown');
+    assert.equal(reparsing.title, 'new_notes');
+    await manager.whenIdle();
+    const finalContent = manager.getDocumentContent(file.hash);
+    assert.equal(finalContent.status, 'completed');
+    assert.equal(finalContent.parserType, 'markdown');
+    assert.equal(finalContent.title, 'new_notes');
+  });
+});
+void test('dotfile .txt and .md preserve non-empty title in parseDocument and ParserQueue.enqueueParse', () => fixture(async ({ source, data }) => {
+  const { parseDocument } = loadTs(path.resolve(__dirname, '../lib/knowledge/parser/document-parser.ts'));
+  const { ParserQueue } = loadTs(path.resolve(__dirname, '../lib/knowledge/parser/parser-queue.ts'));
+  const { KnowledgeDatabase } = loadTs(path.resolve(__dirname, '../lib/knowledge/knowledge-database.ts'));
+  const resolvedSource = fs.realpathSync(source);
+  const db = new KnowledgeDatabase(path.join(data, 'dotfile.sqlite'));
+  try {
+    const folder = db.addFolder(resolvedSource);
+    const now = new Date().toISOString();
+    const cases = [
+      ['.txt', 'txt', 'txt', 'dotfile text content'],
+      ['.md', 'md', 'markdown', '# dotfile markdown content'],
+    ];
+    for (const [name, ext, expectedType, body] of cases) {
+      const bytes = Buffer.from(body, 'utf8');
+      const filePath = path.join(resolvedSource, name);
+      fs.writeFileSync(filePath, bytes);
+      const resolvedFile = fs.realpathSync(filePath);
+      const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+      const parserFile = {
+        hash,
+        filename: name,
+        extension: ext,
+        locations: [{ path: resolvedFile, rootPath: resolvedSource, extension: ext }],
+      };
+
+      const direct = await parseDocument(parserFile);
+      assert.equal(direct.status, 'completed');
+      assert.equal(direct.parserType, expectedType);
+      assert.equal(direct.title, name);
+      assert.equal(direct.pages[0].text, body);
+
+      db.replaceFolderSnapshot(folder.id, [{
+        path: resolvedFile,
+        filename: name,
+        extension: ext,
+        size: bytes.length,
+        hash,
+        createdAt: now,
+        modifiedAt: now,
+        sourceFolderId: folder.id,
+      }], now);
+      const queue = new ParserQueue(db.documents, targetHash => (targetHash === hash ? parserFile : null), target => parseDocument(target));
+      try {
+        const scheduled = queue.enqueueParse(hash);
+        assert.equal(scheduled.status, 'pending');
+        assert.equal(scheduled.parserType, expectedType);
+        assert.equal(scheduled.title, name);
+        await queue.whenIdle();
+        assert.equal(queue.getStatus(hash).status, 'completed');
+        assert.equal(queue.getStatus(hash).title, name);
+        assert.equal(db.documents.getDocumentContent(hash).title, name);
+      } finally { await queue.close(); }
+    }
+
+    const longDotName = `.${'x'.repeat(1050)}`;
+    const longHash = crypto.createHash('sha256').update('long-dotfile').digest('hex');
+    const longPath = path.join(resolvedSource, 'long-dotfile-backing.txt');
+    fs.writeFileSync(longPath, 'long-dotfile');
+    db.replaceFolderSnapshot(folder.id, [{
+      path: longPath,
+      filename: longDotName,
+      extension: 'txt',
+      size: 12,
+      hash: longHash,
+      createdAt: now,
+      modifiedAt: now,
+      sourceFolderId: folder.id,
+    }], now);
+    const longFile = {
+      hash: longHash,
+      filename: longDotName,
+      extension: 'txt',
+      locations: [{ path: longPath, rootPath: resolvedSource, extension: 'txt' }],
+    };
+    const longDirect = await parseDocument(longFile);
+    assert.equal(longDirect.title, longDotName.slice(0, 1000));
+    assert.equal(longDirect.title.length, 1000);
+    const longQueue = new ParserQueue(db.documents, targetHash => (targetHash === longHash ? longFile : null), target => parseDocument(target));
+    try {
+      const scheduled = longQueue.enqueueParse(longHash);
+      assert.equal(scheduled.title, longDotName.slice(0, 1000));
+      assert.equal(scheduled.title.length, 1000);
+      await longQueue.whenIdle();
+      assert.equal(db.documents.getDocumentContent(longHash).title, longDotName.slice(0, 1000));
+    } finally { await longQueue.close(); }
+  } finally { db.close(); }
 }));
 })().catch(error => { console.error(error); process.exitCode = 1; });

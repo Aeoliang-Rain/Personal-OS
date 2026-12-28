@@ -23,7 +23,7 @@ export class ParserQueue {
     const current = this.store.getStatus(fileHash);
     if (current && current.status !== 'failed' && !this.store.needsReparse(fileHash)) return current;
     if (this.pending.length >= 128) throw new DocumentParserError('QUEUE_FULL', '解析队列已满，请稍后重试');
-    const status = this.store.schedule(fileHash, parserType(file.extension), file.filename.replace(/\.[^.]+$/, ''));
+    const status = this.store.schedule(fileHash, parserType(file.extension), (file.filename.replace(/\.[^.]+$/, '') || file.filename).slice(0, 1000));
     this.pending.push(fileHash); queueMicrotask(() => this.pump());
     return status;
   }

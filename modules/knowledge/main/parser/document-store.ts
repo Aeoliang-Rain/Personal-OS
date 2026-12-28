@@ -61,7 +61,7 @@ export class DocumentStore {
     this.db.prepare(`INSERT INTO knowledge_documents
       (id,file_hash,parser_type,status,title,page_count,created_at,updated_at,attempt_id)
       VALUES (?, ?, ?, 'pending', ?, 0, ?, ?, ?)
-      ON CONFLICT(file_hash) DO UPDATE SET status='pending', page_count=0,
+      ON CONFLICT(file_hash) DO UPDATE SET parser_type=excluded.parser_type, status='pending', title=excluded.title, page_count=0,
         error_code=NULL, error_message=NULL, updated_at=excluded.updated_at, attempt_id=excluded.attempt_id`)
       .run(`document_${hash}`, hash, type, stripNul(title).slice(0, 1000), now, now, randomUUID());
     return this.getStatus(hash)!;
