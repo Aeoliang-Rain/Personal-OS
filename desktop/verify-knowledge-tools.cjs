@@ -386,6 +386,15 @@ void test('duplicate copies across enabled folders rank by course attribution pr
     const inboxId = (await ranked.addFolder(inboxDir)).id;
     const coursesId = (await ranked.addFolder(coursesDir)).id;
     const tieId = (await ranked.addFolder(tieDir)).id;
+    const orderDb = new DatabaseSync(path.join(work, 'ranked.sqlite'));
+    try {
+      const updateOrder = orderDb.prepare('UPDATE knowledge_folders SET created_at=? WHERE id=?');
+      updateOrder.run('2026-01-01T00:00:01.000Z', inboxId);
+      updateOrder.run('2026-01-01T00:00:02.000Z', coursesId);
+      updateOrder.run('2026-01-01T00:00:03.000Z', tieId);
+    } finally {
+      orderDb.close();
+    }
     await ranked.scanFolder(inboxId);
     await ranked.scanFolder(coursesId);
     await ranked.scanFolder(tieId);
@@ -505,6 +514,12 @@ void test('duplicate copies follow full attribution priority chain user > existi
   });
   try {
     const noneId = (await chain.addFolder(noneDir)).id;
+    const chainOrderDb = new DatabaseSync(path.join(work, 'chain.sqlite'));
+    try {
+      chainOrderDb.prepare('UPDATE knowledge_folders SET created_at=? WHERE id=?').run('2026-01-01T00:00:01.000Z', noneId);
+    } finally {
+      chainOrderDb.close();
+    }
     await chain.scanFolder(noneId);
     const fileHash = chain.listFiles().files[0].hash;
     chain.parseFile(fileHash);
