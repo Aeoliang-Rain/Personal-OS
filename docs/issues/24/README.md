@@ -21,6 +21,7 @@ flowchart TD
     B --> C
     C -->|是| D
     C -->|否| E
+    C -.-> Guard["独立错误沿用可折行的失败提示"]
 ```
 
 [Mermaid 源文件](flow.mmd) · [UML 时序图](sequence.puml)
@@ -28,3 +29,11 @@ flowchart TD
 ## 验收场景
 
 两项独立显示错误和重试入口；统计失败时保留同一请求的有效命中，查询失败时不展示其他关键词的结果。后到响应不能覆盖新查询。
+
+## 复审补充
+
+两路错误在窄屏会撑开页面。独立错误沿用可折行的失败提示。
+
+验收时检查以下行为。长错误可读，重试失败的一路时保留另一路数据。
+
+运行 `node desktop/e2e-knowledge-search-state.mjs`，模拟先发后到的查询和两路各 160 个连续字符的错误消息，在 420 像素宽的窗口分别重试。测试使用 Playwright Chromium，也可用环境变量 `CHROMIUM_EXECUTABLE` 选择本地 Chromium。
