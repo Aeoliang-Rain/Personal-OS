@@ -219,5 +219,13 @@ export class KnowledgeDatabase {
     return { ...location(row), id: row.id, hash: row.hash, indexedAt: row.indexed_at, locations: locations.map(location) };
   }
 
+  hasActiveFile(hash: string): boolean {
+    validateHash(hash);
+    return Boolean(this.db.prepare(`SELECT 1 FROM knowledge_files f
+      JOIN knowledge_file_locations l ON l.file_id=f.id
+      JOIN knowledge_folders k ON k.id=l.folder_id
+      WHERE f.hash=? AND k.enabled=1 LIMIT 1`).get(hash));
+  }
+
   close(): void { this.db.close(); }
 }

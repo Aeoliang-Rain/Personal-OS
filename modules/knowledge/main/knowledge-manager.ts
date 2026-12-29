@@ -60,7 +60,7 @@ export class KnowledgeManager {
     this.classificationProvider = options.classificationProvider ?? createClassificationProvider(
       options.getAiConfig ?? (() => Promise.resolve({ endpoint: '', model: '', apiKey: '' })), options.classificationFetch);
     this.classificationQueue = new ClassificationQueue(this.database.classifications, this.database.documents,
-      this.classificationProvider, options.classificationTimeoutMs);
+      this.classificationProvider, hash => this.database.hasActiveFile(hash), options.classificationTimeoutMs);
     this.searchService = new SearchService(filename, options.searchWorkerPath, options.searchTimeoutMs);
     this.citationResolver = new KnowledgeCitationResolver(this.database.citations, hash => this.database.getFile(hash), () => this.database.listFolders());
     this.getCourses = options.getCourses ?? (() => Promise.resolve([]));
