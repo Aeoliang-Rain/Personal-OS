@@ -73,6 +73,17 @@ test('A: same task and deadline survive tomorrow, evening, then +30 minutes thro
   assert.equal(result.dialogue.draft.status, 'candidate');
 });
 
+test('course-only inspection distinguishes an empty timetable from private appointments', async () => {
+  const events = [{ id: 'e', title: '理发', date: tomorrow, startTime: '10:00', endTime: '11:00' }];
+  const inspect = (input, courses = []) => runPlanningAgent(input,
+    options({ readContext: async () => data({ calendar: { events, courses } }) }));
+  assert.match((await inspect('查看明天有哪些课程')).reply, /没有课程/);
+  const result = await inspect('查看明天有哪些课程', [course()]);
+  assert.match(result.reply, /示例课程28/);
+  assert.doesNotMatch(result.reply, /理发/);
+  assert.match((await inspect('查看明天的课程和日程', [course()])).reply, /理发[\s\S]*示例课程28/);
+});
+
 test('B: availability queries read Calendar only and never produce a saveable input, including during a discussion', async () => {
   const first = proposal(await runPlanningAgent('帮我安排光电子作业两小时', options()));
   for (const input of ['帮我看看这周哪天空', '帮我找本周的空闲时间', '查看明天日程', '明天有没有两小时空闲']) {
