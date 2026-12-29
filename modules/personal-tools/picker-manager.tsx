@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Dices, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -39,7 +39,21 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
     setPendingTitle(null);
   }
 
-  useEffect(() => () => window.clearInterval(timer.current), []);
+  const drawGeneration = useRef(0);
+  const drawKey = JSON.stringify([active?.id, active?.options]);
+  const previousKey = useRef(drawKey);
+  const clearResult = session.setResult;
+  useLayoutEffect(() => {
+    if (previousKey.current !== drawKey) {
+      previousKey.current = drawKey;
+      drawGeneration.current++;
+      window.clearInterval(timer.current);
+      timer.current = undefined;
+      setRolling(false);
+      clearResult('');
+    }
+  }, [drawKey, clearResult]);
+  useLayoutEffect(() => () => { drawGeneration.current++; window.clearInterval(timer.current); }, []);
   useEffect(() => {
     onDirty?.(Boolean(title || option || activePendingTitle || busy));
     return () => onDirty?.(false);
@@ -103,11 +117,14 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
     if (!active || !choices.length || active.options.length < 2 || timer.current !== undefined) return;
     setRolling(true);
     session.setResult('');
+    const generation = ++drawGeneration.current;
     let ticks = 0;
     timer.current = window.setInterval(() => {
+      if (generation !== drawGeneration.current) return;
       const result = pickRandomItem(choices);
       session.setResult(result);
       if (++ticks === 9) {
+        drawGeneration.current++;
         if (unique) setRounds(last => finishChoice(active, last, result));
         window.clearInterval(timer.current);
         timer.current = undefined;
@@ -117,7 +134,7 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   }
 
   const editingTitle = resolveEditingTitle(activePendingTitle, active);
-  const disabled = (rolling && unique) || isPickerControlsDisabled(busy, model.ready, activePendingTitle, lists);
+  const disabled = rolling || isPickerControlsDisabled(busy, model.ready, activePendingTitle, lists);
   const addOption = () => {
     if (active && option.trim() && !active.options.includes(option.trim())) {
       void commit({ type: 'addOption', id: active.id, option }, () => setOption(''));
@@ -161,8 +178,8 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
               onNotice?.('随机项目已删除');
             })}><Trash2 />删除项目</Button>
         </div>
-        <div>
-          <label><input type="checkbox" disabled={rolling} checked={unique} onChange={event => {
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><input type="checkbox"  disabled={rolling} checked={unique} onChange={event => {
             setUnique(event.target.checked);
             session.setResult('');
           }} /> 本轮不重复</label>
