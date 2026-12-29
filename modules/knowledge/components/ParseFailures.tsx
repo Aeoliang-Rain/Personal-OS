@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button';
 import type { KnowledgeDesktopApi } from '../contracts/knowledge-types';
 import type { ExplorerResult } from '../contracts/explorer/explorer-types';
 
@@ -19,9 +20,9 @@ export function ParseFailures({ api, folderId, revision, onRefresh }: {
   const [pending, setPending] = useState('');
   useEffect(() => {
     let active = true;
-    setError('');
     void api.browseExplorer({ folderId, failedOnly: true, offset, limit: 10 }).then(result => {
       if (!active) return;
+      setError('');
       if (offset && offset >= result.total) setOffset(0);
       else setPage(result);
     }).catch(error => { if (active) { setPage(null); setError(String(error)); } });
@@ -61,15 +62,26 @@ export function ParseFailures({ api, folderId, revision, onRefresh }: {
     finally { setChecking(false); }
   }
   return <section aria-label="解析失败清单">
-    {error && <p role="alert">{error}<button onClick={onRefresh}>重新读取</button></p>}
+    {error && <div role="alert" className="knowledge-error knowledge-actions">
+      <span>{error}</span>
+      <Button type="button" size="sm" variant="outline" onClick={onRefresh}>重新读取</Button>
+    </div>}
     {pending && <output>正在重新解析…</output>}
     {page?.total === 0 && <p>当前范围没有解析失败的文件。</p>}
-    {page?.entries.map(entry => <div key={entry.folderId + entry.key}>
-      <strong>{entry.path}</strong> · {entry.failure?.reason}
-      {advice[entry.failure?.code || ''] || <button disabled={checking || !!pending || !entry.hash}
-        onClick={() => void retry(entry.hash!)}>重试解析</button>}
-    </div>)}
-    {offset > 0 && <button onClick={() => setOffset(offset - 10)}>上一页失败文件</button>}
-    {page && offset + 10 < page.total && <button onClick={() => setOffset(offset + 10)}>下一页失败文件</button>}
+    <ul className="knowledge-files">
+      {page?.entries.map(entry => <li key={entry.folderId + entry.key}>
+        <p className="knowledge-path"><strong>{entry.path}</strong></p>
+        <div className="knowledge-actions">
+          <span className="knowledge-path">{entry.failure?.reason}</span>
+          {advice[entry.failure?.code || ''] || <Button type="button" size="sm" variant="outline"
+            disabled={checking || !!pending || !entry.hash}
+            onClick={() => void retry(entry.hash!)}>重试解析</Button>}
+        </div>
+      </li>)}
+    </ul>
+    <div className="knowledge-actions">
+      {offset > 0 && <Button type="button" size="sm" variant="outline" onClick={() => setOffset(offset - 10)}>上一页失败文件</Button>}
+      {page && offset + 10 < page.total && <Button type="button" size="sm" variant="outline" onClick={() => setOffset(offset + 10)}>下一页失败文件</Button>}
+    </div>
   </section>;
 }
