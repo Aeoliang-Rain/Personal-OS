@@ -470,12 +470,12 @@ export function TaskBoard({
                     size="sm"
                     variant="outline"
                     disabled={busy || formOpen}
-                    onClick={() =>
-                      void run(
-                        () => onDelete(task),
-                        '任务已删除。关联日程保留。',
-                      )
-                    }
+                    onClick={() => {
+                      const names = linked.slice(0, 5).map(item => item.title).join('、');
+                      const details = names ? `（${names}${linked.length > 5 ? '等' : ''}）` : '';
+                      if (!window.confirm(`删除任务“${task.title}”？将保留 ${linked.length} 项关联日程${details}，并解除任务关联。`)) return;
+                      void run(() => onDelete(task), '任务已删除。关联日程保留。');
+                    }}
                   >
                     删除任务
                   </Button>
