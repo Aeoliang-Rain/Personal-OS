@@ -25,15 +25,16 @@ export function createSuggestionCheckService(service: SuggestionService, readCon
   return Object.freeze({ check: async (options: SuggestionUserWriteOptions): Promise<SuggestionCheckResult> => {
     if (running) throw new SuggestionError('INVALID_TRANSITION', '检查正在进行，请等待本次结果。');
     running = true; const created: Suggestion[] = [], invalidated = new Set<string>();
-    let duplicate = 0, cooldown = 0;
+    let duplicate = 0, cooldown = 0, pastDeadline = 0;
     const retry: string[] = [];
     function explain() {
       const reasons: string[] = [];
       if (duplicate) reasons.push(`已有 ${duplicate} 条同周期记录`);
       if (cooldown) reasons.push(`${cooldown} 项仍在冷却`);
       if (!reasons.length) reasons.push('当前没有符合条件的事项');
+      if (pastDeadline) reasons.push(`${pastDeadline} 项在截止前冷却不会结束`);
       const pending = service.listAvailableSuggestions().length;
-      if (pending) reasons.push(`另有 ${pending} 条待处理`);
+      if (pending) reasons.push(`当前待处理共 ${pending} 条`);
       if (retry.length) reasons.push(`最早可于 ${new Date(retry.sort()[0]).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（北京时间）复查冷却项`);
       return reasons.join('，') + '。';
     }
@@ -94,7 +95,11 @@ export function createSuggestionCheckService(service: SuggestionService, readCon
           cooldown++;
           const gate = checkTopicCooldown(service.getSnapshot(),
             { type: 'task_risk', topicKey: 'task-risk:' + encodeURIComponent(entry.taskId), episodeKey: entry.dedupeKey }, detectionAt);
-          if (!gate.allowed && gate.retryAt) retry.push(gate.retryAt);
+          if (!gate.allowed && gate.retryAt) {
+            const dueAt = context.taskRisk?.tasks.find(task => task.id === entry.taskId)?.dueAt;
+            if (dueAt && Date.parse(gate.retryAt) < Date.parse(dueAt)) retry.push(gate.retryAt);
+            else pastDeadline++;
+          }
         }
         if (outcome.status !== 'completed') throw new CheckFailure(outcome.error?.code ?? 'TASK_CONTEXT_INVALID', outcome.error?.message ?? '任务风险检查未完成，请重新检查。');
       }

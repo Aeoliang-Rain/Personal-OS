@@ -53,3 +53,21 @@ test('a moving real clock still creates multiple risks and Daily with one truthf
 test('logical batch clock cannot bypass real expiry before a write',async t=>{const f=await fixture(t);f.enable({task_risk:true,daily_planning:false});f.personal.savePatch({tasks:[task('soon',{dueAt:'2030-01-01T00:00:00.010Z'})]});let calls=0;const now=()=>calls++<2?clock:'2030-01-01T00:00:00.011Z',store=core.createSqliteSuggestionStore(f.personal.db);
   const checker=core.createSuggestionCheckService(f.service,f.read,now,at=>core.createSuggestionService(store,{now:()=>at}));const result=await checker.check(confirmed(f.service));assert.equal(result.check.status,'error');assert.equal(result.check.createdCount,0);});
 test('check orchestration has no Planner, Proposal, Memory, UI, timers or notifications',()=>{const code=fs.readFileSync(path.join(__dirname,'../modules/suggestions/check-service.ts'),'utf8');assert.doesNotMatch(code,/setInterval\(|setTimeout\(|Notification|runPlanningAgent|from ['"][^'"]*(?:planner|proposal|memory|components|character)/);const preload=fs.readFileSync(path.join(__dirname,'preload.cjs'),'utf8');assert.match(preload,/checkSuggestions: options => ipcRenderer.invoke\('qishi:proactive:check', options\)/);});
+
+test('task cooldown cannot advertise a retry at or after a revised deadline', async t => {
+  for (const deadlines of [
+    ['2030-01-02T00:00:00.000Z'], ['2030-01-01T02:00:00.000Z'],
+    ['2030-01-01T02:00:00.000Z', '2030-01-02T01:00:00.000Z'],
+  ]) {
+    const f = await fixture(t);
+    f.enable({ task_risk: true, daily_planning: false });
+    f.personal.savePatch({ tasks: deadlines.map((_, i) => task('t'+i)) });
+    await f.checker.check(confirmed(f.service));
+    f.setClock('2030-01-01T00:01:00.000Z');
+    f.personal.savePatch({ tasks: deadlines.map((dueAt, i) => task('t'+i, { dueAt })) });
+    const { check } = await f.checker.check(confirmed(f.service));
+    assert.equal(check.status, 'completed');
+    assert.match(check.explanation, /1 项在截止前冷却不会结束/);
+    assert.equal(check.explanation.includes('最早可于'), deadlines.length > 1);
+  }
+});
