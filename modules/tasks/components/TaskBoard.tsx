@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import type { StudyTask } from '../domain.mjs';
 import { normalizeTaskDraft } from '../domain.mjs';
+import { legacyCourseName } from '../legacy-course';
 import { TaskKnowledgeSource } from './TaskKnowledgeSource';
 import type { AssignmentTaskApi } from '@/modules/knowledge';
 import { TASK_FILTERS, taskMatchesFilter } from './task-board-filter';
@@ -165,12 +166,14 @@ export function TaskBoard({
         void run(
           async () => {
             const course = courses.find((item) => item.key === courseKey);
+            const previousSource = editing && !editing.courseKey && editing.source !== '课程作业' &&
+              editing.source !== editing.project ? editing.source : '';
             const draft = normalizeTaskDraft({
               title,
               note,
               courseKey,
               project,
-              source: homework ? '课程作业' : course?.name || project || (editing?.source !== '课程作业' ? editing?.source : '') || '个人任务',
+              source: homework ? '课程作业' : course?.name || project.trim() || previousSource || '个人任务',
               dueAt: due ? `${due}T${originalClock}+08:00` : null,
               priority,
               estimatedMinutes: estimate === '' ? null : Number(estimate),
@@ -381,7 +384,8 @@ export function TaskBoard({
                   </span>
                 </header>
                 <p className="quest-meta">
-                  {courses.find(course => course.key === task.courseKey)?.name || task.knowledgeSource?.courseName || task.source || '个人任务'}
+                  {courses.find(course => course.key === task.courseKey)?.name || task.knowledgeSource?.courseName ||
+                    (!task.courseKey && task.project && task.project === task.source ? `项目：${task.project}` : task.source || '个人任务')}
                   {task.source === '课程作业' && task.courseKey && ' · 课程作业'}
                   {task.project &&
                     task.project !== task.source &&
@@ -468,8 +472,7 @@ export function TaskBoard({
                       安排时间 / AI 排期
                     </Button>
                   )}
-                  {(task.courseKey ||
-                    courses.some((course) => course.name === task.source)) && (
+                  {(task.courseKey || legacyCourseName(task, courses)) && (
                     <Button
                       size="sm"
                       variant="outline"
