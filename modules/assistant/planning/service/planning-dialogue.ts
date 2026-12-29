@@ -220,7 +220,7 @@ export function updatePlanningDialogue(
       next.notBefore = null;
     } else if (
       times.length !== 2 ||
-      !/\d{1,2}:\d{2}\s*(?:到|至|[-~～—])\s*\d{1,2}:\d{2}/.test(text) ||
+      !/\d{1,2}:\d{2}\s*(?:到|至|[-~～—–])\s*\d{1,2}:\d{2}/.test(text) ||
       !validTime(times[0]) ||
       !validTime(times[1]) ||
       (times[1] !== '00:00' && times[1] <= times[0])
