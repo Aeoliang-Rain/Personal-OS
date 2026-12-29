@@ -28,7 +28,7 @@ export function WeeklyReview({ date, read }: {
       <p>计划 {week.planned} 项，已完成 {week.completed} 项。已确认任务 {week.tasks} 项。
         {week.recordedDays ? `有记录的 ${week.recordedDays} 天合计专注 ${Math.floor(week.seconds / 60)} 分钟（${week.seconds} 秒）。` : '本周没有可确认的专注记录。'}
       </p>
-      <div className="weekly-review-scroll" tabIndex={0} role="region" aria-label="每日统计">
+      <section className="weekly-review-scroll" aria-label="每日统计">
         <table><thead><tr><th>日期</th><th>计划来源</th><th>完成 / 计划</th><th>任务完成</th><th>实测专注</th></tr></thead>
           <tbody>{week.days.map(day => <tr key={day.date}>
             <th scope="row">{day.date}</th>
@@ -39,7 +39,7 @@ export function WeeklyReview({ date, read }: {
               day.hasFocusRecord === false ? '无记录' : '暂无可核实记录'}</td>
           </tr>)}</tbody>
         </table>
-      </div>
+      </section>
     </section>}
   </div>;
 }
