@@ -474,12 +474,12 @@ export function TaskBoard({
                     size="sm"
                     variant="outline"
                     disabled={busy || formOpen}
-                    onClick={() =>
-                      void run(
-                        () => onDelete(task),
-                        '任务已删除。关联日程保留。',
-                      )
-                    }
+                    onClick={() => {
+                      const names = linked.slice(0, 5).map(item => item.title).join('、');
+                      const details = names ? `（${names}${linked.length > 5 ? '等' : ''}）` : '';
+                      if (!window.confirm(`删除任务“${task.title}”？将保留 ${linked.length} 项关联日程${details}，并解除任务关联。`)) return;
+                      void run(() => onDelete(task), '任务已删除。关联日程保留。');
+                    }}
                   >
                     删除任务
                   </Button>
@@ -490,7 +490,11 @@ export function TaskBoard({
           })}
           {!visible.length && (
             <p className="quest-empty">
-              这里还没有任务。可以先记录目标，稍后再安排时间。
+              {!tasks.length ? '这里还没有任务。可以先记录目标，稍后再安排时间。' : <>
+                当前“{TASK_FILTERS.find(([key]) => key === filter)?.[1]}”筛选下没有匹配的任务。
+                <Button variant="outline" size="sm" disabled={busy || formOpen}
+                  onClick={() => onFilterChange('all')}>查看全部</Button>
+              </>}
             </p>
           )}
         </div>
