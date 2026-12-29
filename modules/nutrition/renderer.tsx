@@ -124,11 +124,21 @@ export function useNutritionDialog(params: Params) {
   }
   const aiReady = Boolean(request);
   const todayMeals = meals.filter(meal => meal.date === todayIso);
-  const [mealForm, setMealForm] = useState({ date: initialDate, meal: '午餐' as MealRecord['meal'], foods: '', protein: '', carbs: '', fat: '', calories: '' });
+  const [mealForm, updateMealForm] = useState({ date: initialDate, meal: '午餐' as MealRecord['meal'], foods: '', protein: '', carbs: '', fat: '', calories: '' });
   const [nutritionBusy, setNutritionBusy] = useState(false);
   const [nutritionEstimateNote, setNutritionEstimateNote] = useState('');
   const [nutritionEstimate, setNutritionEstimate] = useState<NutritionGoals | null>(null);
   const [nutritionBasis, setNutritionBasis] = useState('');
+  const estimateRevision = useRef(0);
+  function cancelEstimate() {
+    estimateRevision.current++;
+    setNutritionBusy(false);
+    setNutritionEstimateNote('');
+  }
+  function setMealForm(next: Parameters<typeof updateMealForm>[0]) {
+    cancelEstimate();
+    updateMealForm(next);
+  }
   const [macroSplitDraft, setMacroSplitDraft] = useState<MacroSplitDraft>({
     proteinPct: String(MACRO_SPLIT_PRESETS.balanced.proteinPct),
     carbsPct: String(MACRO_SPLIT_PRESETS.balanced.carbsPct),
@@ -170,8 +180,10 @@ export function useNutritionDialog(params: Params) {
   }
   const dailyNutritionGoals = healthSummary.nutrition.targets;
   const nutritionTotal = healthSummary.consumed;
-  const nutritionAdvice = nutritionTotal.calories === 0
+  const nutritionAdvice = todayMeals.length === 0
     ? '今天还没有饮食记录。先记下第一餐，建议会随记录更新。'
+    : nutritionTotal.calories === 0
+      ? `今天已记录 ${todayMeals.length} 餐，热量未填写或合计为零。可核对明细并补充营养数据。`
     : nutritionTotal.protein < dailyNutritionGoals.protein * .55 ? '蛋白质进度偏低，下一餐可以优先考虑鸡蛋、奶、豆制品、鱼肉或瘦肉。'
       : nutritionTotal.calories > dailyNutritionGoals.calories ? '今日热量已超过设定目标，之后优先选择清淡、富含蔬菜且少油的食物。'
         : nutritionTotal.fat > dailyNutritionGoals.fat ? '脂肪摄入已接近或超过目标，下一餐可以减少油炸食品和高脂酱料。'
@@ -179,6 +191,7 @@ export function useNutritionDialog(params: Params) {
 
   const addMeal = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    cancelEstimate();
     if (!mealForm.date || !mealForm.foods.trim()) return;
     const protein = Math.max(0, Number(mealForm.protein) || 0);
     const carbs = Math.max(0, Number(mealForm.carbs) || 0);
@@ -194,6 +207,7 @@ export function useNutritionDialog(params: Params) {
   const estimateMealNutrition = async () => {
     const foods = mealForm.foods.trim();
     if (!foods || nutritionBusy) { if (!foods) showNotice('请先填写吃了什么和大致份量'); return; }
+    const revision = ++estimateRevision.current;
     setNutritionBusy(true);
     setNutritionEstimateNote('');
     try {
@@ -214,15 +228,17 @@ export function useNutritionDialog(params: Params) {
         estimate = estimateFromFoodReference(foods);
         if (estimate) source = '由本地常见食物库估算';
       }
+      if (revision !== estimateRevision.current) return;
       if (!estimate) throw new Error(aiFailure || '本地食物库暂未识别；可配置有效 AI，或手动填写包装营养表');
-      setMealForm((form) => ({ ...form, calories: String(estimate.calories), protein: String(estimate.protein), carbs: String(estimate.carbs), fat: String(estimate.fat) }));
+      updateMealForm((form) => ({ ...form, calories: String(estimate.calories), protein: String(estimate.protein), carbs: String(estimate.carbs), fat: String(estimate.fat) }));
       setNutritionEstimateNote(`${source} · 默认份量仅粗估，需核对包装或重量；咖啡按无糖无奶，红豆卷按普通单个、香肠按小条。保存前可手动调整`);
       showNotice('营养数据已自动填入');
     } catch (error) {
+      if (revision !== estimateRevision.current) return;
       setNutritionEstimateNote(error instanceof Error ? error.message : '营养估算失败');
       showNotice(error instanceof Error ? error.message : '营养估算失败');
     } finally {
-      setNutritionBusy(false);
+      if (revision === estimateRevision.current) setNutritionBusy(false);
     }
   };
 
