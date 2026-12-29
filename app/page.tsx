@@ -1819,7 +1819,7 @@ const personalItems = dailySegments(customEvents.filter((item) => !item.complete
     ? <Button onClick={() => providerRequest.current?.abort('stop-generation')}>停止生成</Button>
     : <Button onClick={() => providerRequest.current?.abort()}>取消请求</Button>);
   const knowledgeControls = knowledgeApi?.knowledgeTool && (aiReady
-    ? <KnowledgeControls provider={importProvider} busy={chatBusy || proposalBusy}
+    ? <KnowledgeControls provider={importProvider} endpoint={aiConfig.endpoint} model={aiConfig.model} busy={chatBusy || proposalBusy}
         value={knowledgeSession} onChange={setKnowledgeSession} />
     : <button type="button" className="knowledge-trigger" onClick={() => setModal('config')}>连接 AI 后问资料</button>);
   const openButlerProposal = async (runId: string) => {
