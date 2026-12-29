@@ -98,6 +98,17 @@ void test('a single library needs no selection; empty and unparsed content have 
   assert.match((await unparsed.run()).text, /先解析资料/);
 });
 
+void test('invalid search is not a zero-hit search and corrected parameters can recover', async () => {
+  const invalid = invoke(search('bad', 'C 语言'));
+  const failed = mock([invalid, answer('无结果')]);
+  assert.match((await failed.run()).text, /参数无效，未完成正文检索/);
+  assert.equal(failed.calls.length, 1);
+  const empty = mock([invalid, invoke(search('ok')), answer('无结果')], () => ({ data: { count: 0 }, evidence: [] }));
+  assert.match((await empty.run()).text, /没有找到匹配的原文/);
+  const recovered = mock([invalid, invoke(search('ok')), answer('分析。[E1]', 'E1')]);
+  assert.equal((await recovered.run()).citations.length, 1);
+});
+
 void test('invalid names, extra fields, invented anchors and parameters never reach the bridge', async () => {
   const fixture = mock([
     invoke(call('a', 'unknown', {}), call('b', 'knowledge_catalog', { path: '/forbidden' }),
