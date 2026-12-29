@@ -41,7 +41,7 @@ export function CourseScheduleImport({ api, courses, busy, onPreview, onConfirm,
   const live = useRef(true);
   const currentPage: ImportPage | undefined = job?.pages[aiPage];
   const parsing = job?.status === 'running';
-  const locked = busy || working;
+  const locked = busy || working || parsing;
   const selected = rows.find(row => row.id === selectedId);
   const invalidate = () => { generation.current++; setPreview(null); setAcceptConflicts(false); setError(''); };
 
@@ -60,15 +60,39 @@ export function CourseScheduleImport({ api, courses, busy, onPreview, onConfirm,
       void api.status(job.id).then(next => {
         if (stopped || !live.current || session.current !== next.id) return;
         setJob(next);
-        if (next.status === 'done') { setRows(next.rows); setSelectedId(next.rows[0]?.id ?? null); setAiPage(0); setAiConsent(false); }
+        if (next.status === 'done') {
+          setAiPage(0);
+          setAiConsent(false);
+          if (rows.length) {
+            if (!next.rows.length || next.files.some(file => file.error)) {
+              setError('解析未完整成功，已保留原候选，请核对后重新预览。');
+              return;
+            }
+            if (!window.confirm(`新解析得到 ${next.rows.length} 条候选，替换会覆盖原 ${rows.length} 条及其人工修改。确定替换？`)) {
+              setError('已保留原候选，请重新预览。');
+              return;
+            }
+          }
+          setRows(next.rows);
+          setSelectedId(next.rows[0]?.id ?? null);
+        }
       }).catch(failure => { if (!stopped) { setError(errorText(failure)); setJob(current => current ? { ...current, status: 'cancelled' } : null); } }).finally(() => { pending = false; });
     }, 300);
     return () => { stopped = true; clearInterval(timer); };
-  }, [api, job]);
+  }, [api, job, rows.length]);
 
   const start = async (next: ImportJob) => {
-    invalidate(); session.current = next.id; setJob({ ...next, status: 'running', progress: '正在准备本地解析' }); setRows([]);
-    await api.start(next.id, headers);
+    invalidate();
+    setWorking(true);
+    session.current = next.id;
+    try {
+      await api.start(next.id, headers);
+      if (live.current && session.current === next.id) {
+        setJob({ ...next, status: 'running', progress: '正在准备本地解析' });
+      }
+    } finally {
+      if (live.current) setWorking(false);
+    }
   };
   const choose = async (files?: File[]) => {
     setError(''); setWorking(true);
@@ -117,7 +141,12 @@ export function CourseScheduleImport({ api, courses, busy, onPreview, onConfirm,
         <Button disabled={locked || parsing} onClick={() => void choose()}>选择课表文件</Button>
       </section>
       {job && <section aria-label="解析进度" className="import-progress" aria-live="polite"><strong>{parsing && <LoaderCircle className="spin" size={16} />}{job.progress}</strong><ul>{job.files.map((file, i) => <li key={i}>{file.name} · {file.error ? <span className="import-error">{file.error}</span> : file.done ? '已解析' : '待处理'}</li>)}</ul>
-        {parsing && <Button variant="outline" onClick={() => { if (session.current) void api.cancel(session.current).then(() => { session.current = null; setJob(current => current ? { ...current, status: 'cancelled', progress: '解析已取消' } : null); }).catch(failure => setError(errorText(failure))); }}>取消解析</Button>}
+        {parsing && <Button variant="outline" onClick={() => {
+          const id = session.current;
+          session.current = null;
+          setJob(current => current ? { ...current, status: 'cancelled', progress: '解析已取消，保留原候选' } : null);
+          if (id) void api.cancel(id).catch(failure => { if (live.current) setError(errorText(failure)); });
+        }}>取消解析</Button>}
       </section>}
       <details className="import-settings" open={!rows.length}><summary>学期与学校节次时间表</summary><div className="import-config-grid">
         <label htmlFor="import-semester-start">第一教学周周一<Input id="import-semester-start" aria-label="学期第一周周一" type="date" value={config.semesterStart} disabled={locked} onChange={event => changeConfig({ semesterStart: event.target.value, confirmed: false })} /></label>
