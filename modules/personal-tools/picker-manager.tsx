@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Dices, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { errorCode } from './client';
 import type { ToolsCommand, ToolsModel, ToolsSnapshot } from './contracts';
@@ -177,9 +178,9 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
           批量添加
         </Button>}
       </> : <div className="mini-empty picker-empty"><Dices /><p>还没有随机项目</p><small>在下方输入名称，创建第一个项目。</small></div>}
-      {bulk && <fieldset disabled={busy}>
+      {bulk && <fieldset disabled={busy} style={{ display: 'grid', gap: 10, minInlineSize: 0, gridTemplateColumns: 'minmax(0, 1fr)' }}>
         <label>候选名单（每行一项，合并后 2–50 项）
-          <textarea rows={5} value={bulk.text} onChange={event => setBulk({ ...bulk, text: event.target.value })} />
+          <Textarea style={{ marginTop: 6, width: '100%', maxHeight: 180 }} rows={5} value={bulk.text} onChange={event => setBulk({ ...bulk, text: event.target.value })} />
         </label>
         {preview && active ? <>
           <p>将向「{active.title}」净新增 {preview.additions.length} 项，合计 {preview.options.length} 项</p>
