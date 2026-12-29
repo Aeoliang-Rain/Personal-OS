@@ -234,7 +234,8 @@ export function updatePlanningDialogue(
       next.notBefore = null;
     }
   } else {
-    const period = text.match(/上午|早上|下午|晚上|中午|傍晚|凌晨/)?.[0];
+    const period = text.match(/上午|早上|下午|晚上|中午|傍晚|凌晨/)?.[0]
+      ?? (/今晚|明晚/.test(text) ? '晚上' : undefined);
     const periods: Record<string, [string, string]> = {
       上午: ['08:00', '12:00'],
       早上: ['06:00', '12:00'],
