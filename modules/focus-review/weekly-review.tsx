@@ -1,3 +1,4 @@
+import './weekly-review.css';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { readReviewWeek } from './week';
@@ -17,7 +18,7 @@ export function WeeklyReview({ date, read }: {
     catch { setError('本周统计读取失败，请重试。'); }
     finally { setBusy(false); }
   }
-  return <div>
+  return <div className="weekly-review-container">
     <Button variant="outline" disabled={!date || busy} onClick={() => void load()}>
       {busy ? '正在读取本周…' : '查看本周汇总'}
     </Button>
@@ -27,7 +28,7 @@ export function WeeklyReview({ date, read }: {
       <p>计划 {week.planned} 项，已完成 {week.completed} 项。已确认任务 {week.tasks} 项。
         {week.recordedDays ? `有记录的 ${week.recordedDays} 天合计专注 ${Math.floor(week.seconds / 60)} 分钟（${week.seconds} 秒）。` : '本周没有可确认的专注记录。'}
       </p>
-      <div style={{ overflowX: 'auto' }}>
+      <div className="weekly-review-scroll" tabIndex={0} role="region" aria-label="每日统计">
         <table><thead><tr><th>日期</th><th>计划来源</th><th>完成 / 计划</th><th>任务完成</th><th>实测专注</th></tr></thead>
           <tbody>{week.days.map(day => <tr key={day.date}>
             <th scope="row">{day.date}</th>

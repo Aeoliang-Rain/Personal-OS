@@ -21,3 +21,11 @@ export async function readReviewWeek(selected: string, read: (date: string) => P
     recordedDays: days.filter(day => day.focusSeconds > 0 || day.hasFocusRecord).length,
   };
 }
+
+/** Keep weekly preview metadata out of both the daily summary and the save guard. */
+export function dailyReviewFacts(preview: DailyReviewFacts) {
+  const { date, scheduledBlocks, completedBlocks, addedBlocks, planSource, capturedAt,
+    confirmedTasks, focusSeconds, missingExecutionData } = preview;
+  return { date, scheduledBlocks, completedBlocks, addedBlocks, planSource, capturedAt,
+    confirmedTasks, focusSeconds, missingExecutionData };
+}

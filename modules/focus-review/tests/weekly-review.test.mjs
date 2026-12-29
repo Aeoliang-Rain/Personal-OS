@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readReviewWeek } from '../week.ts';
+import { readReviewWeek, dailyReviewFacts } from '../week.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { FocusReviewStore } from '../main.cjs';
 
@@ -33,4 +33,24 @@ test('an actual zero-second interval differs from no execution record', t => {
   assert.equal(store.hasFocusRecord('2030-01-01'), false);
   assert.equal(store.hasFocusRecord('2030-01-02'), true);
   assert.equal(store.hasFocusRecord('2030-01-03'), false);
+});
+
+test('the daily narrative and persisted facts share the same shape without the weekly flag', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE activity_segments(session_id,started_at,ended_at);
+    CREATE TABLE activity_sessions(id,status,block_id);
+    CREATE TABLE daily_plan_snapshots(local_date,blocks,captured_at);
+    CREATE TABLE daily_reviews(id,local_date,version,facts,narrative,created_at);`);
+  const store = new FocusReviewStore(db, { blocks: () => [], completedTasks: () => 3 },
+    (_db, run) => run(), () => true);
+  const date = '2030-01-02';
+  const preview = { ...store.factsForDay(date), hasFocusRecord: false };
+  const facts = dailyReviewFacts(preview);
+  assert.equal(Object.hasOwn(facts, 'hasFocusRecord'), false);
+  assert.equal(preview.hasFocusRecord, false);
+  const narrative = JSON.stringify(facts);
+  const review = store.reviewDay(date, narrative, facts);
+  assert.deepEqual(JSON.parse(review.narrative), review.facts);
+  assert.deepEqual(store.listReviews()[0].facts, facts);
 });
