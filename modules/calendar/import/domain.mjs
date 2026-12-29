@@ -10,7 +10,10 @@ const boundedText = (value, label, max = 160) => {
   return text;
 };
 
-export function parseWeekList(input) {
+export function parseWeekList(raw) {
+  const input = clean(raw)
+    // Preserve list boundaries before stripping ordinal markers and padding.
+    .replace(/(\d)(?:\s*周\s*第?\s*|\s*第\s*|\s+)(?=\d)/g, '$1,');
   let text = clean(input).replace(/[第周\s]/g, '').replace(/[–—~～至]/g, '-').replace(/[，、;；]/g, ',');
   text = text.toLowerCase();
   const weeks = new Set();
