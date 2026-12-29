@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { checkedPreset, decodeBackup, decodePresets, periodKey, type PeriodPreset } from '../import/period-presets';
 
@@ -63,9 +64,9 @@ export function PeriodPresets({ periodMap, confirmed, disabled, apply }: {
     } catch { setMessage('无法读取节次模板，请检查文件格式与版本。'); }
   }
 
-  return <fieldset disabled={disabled} className="import-settings">
+  return <fieldset disabled={disabled} className="import-settings period-presets">
     <legend>本机节次模板</legend>
-    <label>节次模板名称<input maxLength={60} value={name} onChange={event => setName(event.target.value)} /></label>
+    <label>节次模板名称<Input maxLength={60} value={name} onChange={event => setName(event.target.value)} /></label>
     <Button variant="outline" disabled={!confirmed || !name.trim() || !!saved.error} onClick={save}>保存节次模板</Button>
     <label>已保存模板<select value={selected} onChange={event => setSelected(event.target.value)}>
       <option value="">选择模板预览</option>
