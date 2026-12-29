@@ -9,7 +9,7 @@ export async function queryCalendar(input: string, options: PlanningServiceOptio
   try {
     const now = options.now();
     const today = new Date(Date.parse(now) + 8 * 3600000).toISOString().slice(0, 10);
-    const state = updatePlanningDialogue(input, null, [], now, false);
+    const state = updatePlanningDialogue(input, null, [], now, false, 'inspect');
     const issue = Object.values(state.issues)[0];
     if (issue) return { handled: true, status: 'clarification', reply: issue };
     const day = new Date(`${today}T12:00:00+08:00`).getUTCDay() || 7;
