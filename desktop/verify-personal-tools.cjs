@@ -591,6 +591,7 @@ function createPickerManagerHarness() {
           DialogTitle: 'DialogTitle',
         };
       }
+      if (spec === '@/components/ui/textarea') return { Textarea: 'Textarea' };
       if (spec === '@/components/ui/input') return { Input: 'Input' };
       if (spec.startsWith('./')) return loadLocalTs(spec);
       throw new Error(`Unexpected import in PickerManager test harness: ${spec}`);
