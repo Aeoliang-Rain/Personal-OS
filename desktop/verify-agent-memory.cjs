@@ -317,3 +317,35 @@ test('split routine selects Saturday after a busy Friday, without overriding exp
   assert.equal(memory({ memories: [{ ...record, enabled: false }] }).preferences.length, 0);
   assert.ok(!('weekend' in memory().preferences[0].value));
 });
+
+test('a weekend edit invalidates the pending plan and removal restores the original v1 shape', async t => {
+  const { call, config, create, store, data } = await fixture(t);
+  const result = proposal(await runPlanningAgent(input, config));
+  const staged = await create(result);
+  const readStored = () => JSON.parse(store.db.prepare('SELECT value FROM documents WHERE key=?')
+    .get(runtime.MEMORY_DOCUMENT_KEY).value);
+  const original = readStored();
+  assert.deepEqual(original, data);
+  assert.equal(original.schemaVersion, 1);
+  assert.deepEqual(original.memories[0].value, schedule.value);
+  const id = data.memories[0].id;
+  const update = async (snapshot, patch) => (await call('memory:update', id,
+    { source: 'user_confirmed', ...patch }, consent(snapshot))).snapshot;
+  const weekend = { startTime: '09:00', endTime: '11:00' };
+  const split = await update(data, { value: { ...schedule.value, weekend } });
+  assert.deepEqual(readStored().memories[0].value.weekend, weekend);
+  assert.equal(split.generation, data.generation);
+  assert.equal(split.revision, data.revision + 1);
+  await assert.rejects(call('personal:proposal:apply', staged.id, [0], result.basis), /重新规划/);
+  assert.equal(store.readState().events.length, 0);
+  const disabled = await update(split, { enabled: false });
+  assert.deepEqual(readStored().memories[0].value.weekend, weekend, 'disabling is insufficient for downgrade');
+  const restored = await update(disabled, { value: schedule.value });
+  assert.equal(restored.memories[0].enabled, false);
+  assert.deepEqual(restored.memories[0].value, original.memories[0].value);
+  assert.deepEqual(restored.memories[1], original.memories[1]);
+  assert.deepEqual(readStored(), restored);
+  assert.equal(Object.hasOwn(readStored().memories[0].value, 'weekend'), false);
+  assert.equal(restored.memories[0].id, id);
+  assert.equal(restored.revision, data.revision + 3);
+});
