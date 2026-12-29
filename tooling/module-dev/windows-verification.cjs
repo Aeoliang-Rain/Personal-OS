@@ -4,7 +4,9 @@ const { spawnSync } = require('node:child_process');
 
 const stages = Object.freeze([
   'pnpm install --frozen-lockfile', 'pnpm exec install-electron', 'pnpm typecheck',
-  'pnpm module:check', 'pnpm test', 'pnpm desktop:renderer',
+  'pnpm module:check',
+  'node --test tooling/review/*.test.cjs modules/calendar/tests/*.test.mjs modules/character/tests/*.test.cjs',
+  'pnpm test', 'pnpm desktop:renderer',
 ]);
 
 // A deliberately small, reviewed profile for this one workflow. New steps need review.
@@ -14,10 +16,14 @@ function checkWindowsWorkflow(yaml) {
     'name: Windows verification', 'on:', '  pull_request:', '  push:', '    branches: [main]',
     'permissions:', '  contents: read', 'jobs:', '  check:', '    runs-on: windows-latest',
     '    timeout-minutes: 40', '    steps:', '      - uses: actions/checkout@v4', '        with:',
-    '          persist-credentials: false', '      - uses: actions/setup-node@v4', '        with:',
+    '          persist-credentials: false', '          fetch-depth: 0', '      - uses: actions/setup-node@v4', '        with:',
     "          node-version: '24.21.0'", '      - run: npm install --global pnpm@12.11.2',
-    ...stages.slice(0, -1).map(command => '      - run: ' + command),
-    '        env:', '          TEMP: ${{ runner.temp }}', '          TMP: ${{ runner.temp }}',
+    ...stages.slice(0, 4).map(command => '      - run: ' + command),
+    '      - name: Review policy and module-only regressions',
+    '        run: ' + stages[4], '      - run: ' + stages[5],
+    '        env:',
+    '          C2_BASE_SHA: ${{ github.event.pull_request.base.sha }}',
+    '          C2_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', '          TEMP: ${{ runner.temp }}', '          TMP: ${{ runner.temp }}',
     '      - run: ' + stages.at(-1),
   ];
   if (lines.length !== expected.length || expected.some((line, i) => lines[i] !== line)) {

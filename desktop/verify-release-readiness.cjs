@@ -22,6 +22,8 @@ test('ordinary PR verification excludes signing, publishing and persisted creden
   for (const change of [
     workflow.replace('contents: read', 'contents: write'), workflow.replace('credentials: false', 'credentials: true'),
     workflow.replace('--frozen-lockfile', '--no-frozen-lockfile'), workflow.replace('pnpm test', 'pnpm desktop:build'),
+    ...['fetch-depth: 0', 'Review policy and module-only regressions', 'run: node --test tooling/review/',
+      'C2_BASE_SHA:', 'C2_HEAD_SHA:'].map(marker => workflow.split('\n').filter(line => !line.includes(marker)).join('\n')),
     workflow + '\n      - run: echo ${{ secrets.SYNTHETIC }}',
   ]) assert.throws(() => checkWindowsWorkflow(change), /credential isolation/);
   checkIsolation(['PATH', 'TMP']);
@@ -34,7 +36,8 @@ test('Windows verification preserves failed steps and never marks a skipped buil
   const reports = [];
   const record = rows => reports.push(structuredClone(rows));
   assert.throws(() => recordStages(command => command === 'pnpm test' ? 1 : 0, record), /pnpm test/);
-  assert.deepEqual(reports.at(-1).map(step => step.status), ['passed','passed','passed','passed','failed','pending']);
+  assert.deepEqual(reports.at(-1).map(step => step.status), ['passed','passed','passed','passed','passed','failed','pending']);
+  assert.match(reports.at(-1)[4].command, /tooling\/review/);
   recordStages(() => 0, record);
   assert.ok(reports.at(-1).every(step => step.status === 'passed'));
 });
