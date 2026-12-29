@@ -9,6 +9,7 @@ import { errorCode } from './client';
 import type { ToolsCommand, ToolsModel, ToolsSnapshot } from './contracts';
 import type { usePickerSession } from './picker-session';
 import { previewOptions } from './bulk-options';
+import { finishChoice, reconcileRounds, remainingChoices, type Rounds } from './picker-round';
 import { confirmPickerReset } from './confirm-reset';
 import { isPickerControlsDisabled, reconcilePendingTitle, resolveEditingTitle, type PendingTitle } from './picker-title-draft';
 import { pickRandomItem } from './service';
@@ -30,6 +31,9 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   const [pendingTitle, setPendingTitle] = useState<PendingTitle | null>(null);
   const [rolling, setRolling] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [unique, setUnique] = useState(false);
+  const [rounds, setRounds] = useState<Rounds>({});
+  const choices = active && unique ? remainingChoices(active, rounds) : active?.options ?? [];
   const [error, setError] = useState('');
   const attempted = useRef<PendingTitle | null>(null);
   const locked = useRef(false);
@@ -39,6 +43,10 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   if (pendingTitle && !activePendingTitle) {
     setPendingTitle(null);
   }
+
+  useLayoutEffect(() => {
+    if (model.ready) setRounds(last => reconcileRounds(lists, last));
+  }, [lists, model.ready]);
 
   const drawKey = JSON.stringify([active?.id, active?.options]);
   const previousDrawKey = useRef(drawKey);
@@ -114,12 +122,17 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
   }, [activePendingTitle, busy]);
 
   function draw() {
-    if (!active || active.options.length < 2 || timer.current !== undefined) return;
+    if (!active || !choices.length || active.options.length < 2 || timer.current !== undefined) return;
     setRolling(true);
     session.setResult('');
+    let result = '';
     timer.current = startPickerAnimation(window,
-      () => session.setResult(pickRandomItem(active.options)),
       () => {
+        result = pickRandomItem(choices);
+        session.setResult(result);
+      },
+      () => {
+        if (unique) setRounds(last => finishChoice(active, last, result));
         timer.current = undefined;
         setRolling(false);
       });
@@ -172,6 +185,19 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
                 onNotice?.('随机项目已删除');
               })}><Trash2 />删除项目</Button>
           </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><input type="checkbox"  disabled={rolling} checked={unique} onChange={event => {
+              setUnique(event.target.checked);
+              session.setResult('');
+            }} /> 本轮不重复</label>
+            {unique && <>
+              <span role="status">{choices.length ? `还剩 ${choices.length} 项` : '本轮已抽完'}</span>
+              <Button variant="ghost" disabled={rolling} onClick={() => {
+                setRounds(last => ({ ...last, [active.id]: undefined }));
+                session.setResult('');
+              }}>重新开始本轮</Button>
+            </>}
+          </div>
           <div className={`picker-result ${rolling ? 'rolling' : ''}`}>
             <span>{session.result || '准备好了吗？'}</span>
             <small>{rolling ? '正在打乱选项…' : session.result ? '今天就决定是它' : active.options.length >= 2 ? '点击下方按钮开始' : '至少添加两个候选项'}</small>
@@ -222,9 +248,9 @@ export function PickerManager({ model, session, onNotice, onDirty }: Props) {
       <DialogFooter>
         <Button variant="outline" disabled={disabled} onClick={() =>
           confirmPickerReset(lists.length, message => window.confirm(message), () => {
-            void commit({ type: 'resetPickers' }, () => session.select('lunch'), model.snapshot ?? undefined);
+            void commit({ type: 'resetPickers' }, () => { setRounds({}); session.select('lunch'); }, model.snapshot ?? undefined);
           })}>恢复示例</Button>
-        <Button onClick={draw} disabled={disabled || rolling || !active || active.options.length < 2}>
+        <Button onClick={draw} disabled={disabled || rolling || !choices.length || !active || active.options.length < 2}>
           {rolling ? <LoaderCircle className="spin" /> : <Dices />}{rolling ? '抽取中' : active ? `抽取“${active.title}”` : '开始抽取'}
         </Button>
       </DialogFooter>
