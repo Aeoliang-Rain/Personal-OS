@@ -87,7 +87,7 @@ function takeDate(text: string, todayIso: string): DateTake {
     return { rest: text, token: match[0].trim(), error: '日期无效，请检查年月日' };
   }
   // 月日：10月3日 / 10月3号 / 10-3。默认今年，已过顺延一年；后面紧跟点/冒号的（如“1-2点”）不当日期。
-  match = text.match(/(?<!第)(\d{1,2})\s*[月/-]\s*(\d{1,2})\s*[日号]?(?![点时:：])/);
+  match = text.match(/(?<![第\d:：])(\d{1,2})\s*[月/-]\s*(\d{1,2})(?!\d|\s*[点时:：])\s*[日号]?/);
   if (match && match.index !== undefined) {
     const iso = `${todayIso.slice(0, 4)}-${pad(Number(match[1]))}-${pad(Number(match[2]))}`;
     if (isValidIso(iso)) {
@@ -179,7 +179,7 @@ function takeTime(text: string, fallbackPeriod?: string): TimeTake {
 
 // 结束时间：“下午三点到五点”里的“到五点”；结尾未写时段时沿用开始时间的时段。
 function takeEndTime(text: string, inheritPeriod: string | undefined): TimeTake {
-  const match = text.match(new RegExp(`(?:到|至|~|～|—|–)\\s*${clockSource}`));
+  const match = text.match(new RegExp(`(?:到|至|~|～|—|–|-)\\s*${clockSource}`));
   if (!match || match.index === undefined) return { rest: text };
   const hourRaw = cnNumber(match[2] ?? '');
   const minute = parseMinute(match[3]);
@@ -242,6 +242,8 @@ export function parseQuickEvent(input: string, todayIso: string): QuickParseResu
   }
 
   // “今晚八点”的时段词已被日期片段带走，用“晚上”兜底；“今晚/明晚”没写钟点默认 19:00。
+  // 日期已经取出。只给明确带钟点单位的简写区间补起点，例如“8-10点”。
+  rest = rest.replace(/(?<![\d:：])(\d{1,2})\s*-\s*(?=\d{1,2}\s*[点时])/, '$1点-');
   const timePart = takeTime(rest, datePart.evening ? '晚上' : undefined);
   rest = timePart.rest;
   if (timePart.time) {
