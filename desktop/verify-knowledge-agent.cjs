@@ -78,6 +78,15 @@ void test('overview → batched catalog and search → evidence context → vali
   assert.ok(fixture.progress.includes('核对引用来源'));
 });
 
+void test('catalog marks a truncated list without changing count or complete replies', async () => {
+  const list = async (total, token) => (await mock([
+    invoke(call('c', 'knowledge_catalog', { course: '物理', limit: 5 })), answer(token),
+  ], () => ({ data: { total, searchable: total, documents: Array.from({ length: 5 }, (_, i) => ({ title: '讲义' + i })) }, evidence: [] })).run()).text;
+  assert.match(await list(24, '@catalog'), /匹配到24份资料。[\s\S]*当前展示 5 份/);
+  assert.doesNotMatch(await list(5, '@catalog'), /当前展示|缩小范围/);
+  assert.equal(await list(24, '@count'), '匹配到24份资料。');
+});
+
 void test('a direct answer uses only the overview; no mandatory search', async () => {
   const fixture = mock([answer('资料库中有一份资料。')]);
   fixture.options.question = '这里有多少资料？';
