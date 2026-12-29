@@ -21,6 +21,7 @@ flowchart TD
     B --> C
     C -->|是| D
     C -->|否| E
+    D -.-> Guard["限制文件行、目录按钮和当前位置的宽度并保留完整标题"]
 ```
 
 [Mermaid 源文件](flow.mmd) · [UML 时序图](sequence.puml)
@@ -28,3 +29,11 @@ flowchart TD
 ## 验收场景
 
 有关键词时能看到匹配文件及其相对目录，或按命中数量逐层定位。重名文件可区分，清空搜索恢复原目录，打开操作仍按原文件身份解析。
+
+## 复审补充
+
+无空格长目录会盖住文件操作。限制文件行、目录按钮和当前位置的宽度并保留完整标题。
+
+验收时检查以下行为。同名文件分别打开，检查 80 个连续字母的路径。
+
+运行 `node desktop/e2e-material-search-paths.mjs`，在 1060 像素宽的浏览器中核对目录按钮、当前位置、重名文件和清空搜索。测试使用 Playwright Chromium，也可用环境变量 `CHROMIUM_EXECUTABLE` 选择本地 Chromium。
