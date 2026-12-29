@@ -1,4 +1,4 @@
-import type { Suggestion, SuggestionPolicy } from '../types';
+import type { Suggestion, SuggestionPolicy } from './types';
 
 export function canDeferInvitation(item: Suggestion, policy: SuggestionPolicy, now: string) {
   if (item.type !== 'daily_planning') return true;

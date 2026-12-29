@@ -149,3 +149,17 @@ test('production experience contains no detector generation, timers, Planner or 
   const file = fs.readFileSync(path.join(__dirname, '../modules/suggestions/experience/experience-service.ts'), 'utf8');
   assert.doesNotMatch(file, /generateTaskRiskSuggestions|generateDailyPlanningSuggestion|runPlanningAgent|setTimeout\(|setInterval\(|from ['"][^'"]*(?:planner|memory|character|components)/);
 });
+
+test('crossing the daily cooldown boundary in the write transaction leaves the snapshot unchanged', async t => {
+  const f = await fixture(t);
+  f.setClock('2030-01-01T02:00:00.000Z');
+  f.enable();
+  f.store.savePatch({ tasks: [task('2030-01-02T02:00:00.000Z')] });
+  const item = generateDailyPlanningSuggestion(f.read({ type: 'daily_planning' }, f.clock()), f.service, f.clock()).created;
+  f.service.updatePolicy({ cooldownMinutes: 30 }, checked(f.service));
+  const before = f.service.getSnapshot();
+  const experience = runtime.createProactiveExperience(f.service, f.read, () => false, () => '2030-01-01T15:29:59.999Z');
+  f.setClock('2030-01-01T15:30:00.000Z');
+  assert.throws(() => experience.snooze(item.id, '2030-01-01T15:31:00.000Z', checked(f.service)), /没有可用的恢复时间/);
+  assert.deepEqual(f.service.getSnapshot(), before);
+});

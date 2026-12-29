@@ -1,4 +1,4 @@
-import { canDeferInvitation } from '../daily-planning/snooze-window';
+import { canDeferInvitation } from '../snooze-window';
 import { SuggestionError } from '../types';
 import type { Suggestion, SuggestionService, SuggestionSnapshot, SuggestionUserWriteOptions } from '../types';
 import { checkScenarioPolicy, checkTopicCooldown } from '../suggestion-policy';
