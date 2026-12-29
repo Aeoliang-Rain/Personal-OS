@@ -1,4 +1,11 @@
-import { HEALTH_RULES, type FreeWindow } from './health';
+import { availableWindows, HEALTH_RULES, shiftDate, type FreeWindow } from './health';
+import type { ScheduleBlock } from '../calendar/index';
+
+export function trainingWindows(today: string, blocks: ScheduleBlock[], now: Date, excludeId?: string) {
+  return Array.from({ length: 7 }, (_, day) =>
+    availableWindows(shiftDate(today, day), blocks, now, HEALTH_RULES.training.minimum, excludeId),
+  ).flat();
+}
 
 export function slotPrefill(slot: FreeWindow, preferred: number) {
   return {

@@ -27,7 +27,6 @@ import {
   normalizeWorkout,
   progression,
   recoveryLabel,
-  shiftDate,
   statusLabel,
   workoutStatus,
   type CoachPreferences,
@@ -45,7 +44,7 @@ import {
 import { shanghaiClock } from '../../shared/time/clock';
 import { clearWorkoutDraft, readWorkoutDraft, writeWorkoutDraft } from './workout-draft';
 import { WorkoutRecordEditor } from './workout-record-editor';
-import { slotPrefill } from './slot-prefill';
+import { slotPrefill, trainingWindows } from './slot-prefill';
 import { WorkoutHistory } from './workout-history';
 import { isActualWorkout } from './workout-records';
 
@@ -386,14 +385,7 @@ export function HealthPanel({
       setBusy(false);
     }
   };
-  const windows = Array.from({ length: 7 }, (_, day) =>
-    availableWindows(
-      shiftDate(today, day),
-      input.blocks,
-      input.now,
-      HEALTH_RULES.training.minimum,
-    ),
-  ).flat();
+  const windows = trainingWindows(today, input.blocks, input.now);
 
   return (
     <div className="health-page" ref={panel}>
@@ -643,7 +635,7 @@ export function HealthPanel({
                   <Button
                     variant="outline"
                     onClick={() => {
-                      const slot = windows.find(
+                      const slot = trainingWindows(today, input.blocks, input.now, draft.scheduleEventId).find(
                         (item) => item.minutes >= draft.duration,
                       );
                       if (slot) {
