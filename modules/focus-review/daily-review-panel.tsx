@@ -27,7 +27,7 @@ export function DailyReviewPanel({ today, desktop, ai }: { today: string; deskto
     setMessage('');
     try {
       const snapshot = await desktop.previewDailyReview(date);
-      setFacts(snapshot);
+      setFacts(null);
       let narrative = `计划时间块 ${snapshot.scheduledBlocks} 项，已标记完成 ${snapshot.completedBlocks} 项；有记录的专注时长 ${Math.floor(snapshot.focusSeconds / 60)} 分钟。`;
       if (snapshot.missingExecutionData) narrative += ` ${snapshot.missingExecutionData} 项已标记完成的日程缺少执行记录，不能据此推断实际投入。`;
       if (snapshot.planSource === 'reconstructed') narrative += ' 这一天缺少原始计划快照，计划数根据当前日程重建。';
@@ -39,7 +39,8 @@ export function DailyReviewPanel({ today, desktop, ai }: { today: string; deskto
           if (typeof text === 'string' && text.trim() && text.length <= 300) narrative = text.trim();
         } catch { setMessage('AI 暂不可用，已使用本地事实摘要。'); }
       }
-      const review = await desktop.generateDailyReview(date, narrative);
+      const review = await desktop.generateDailyReview(date, narrative, snapshot);
+      setFacts(review.facts);
       setReviews((current) => [review, ...current]);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '复盘生成失败');

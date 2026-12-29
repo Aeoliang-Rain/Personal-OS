@@ -80,9 +80,13 @@ class FocusReviewStore {
       return { date: localDate, scheduledBlocks: planned.length, completedBlocks: blocks.filter((item) => plannedIds.has(item.id) && item.completed && !item.isRest).length, addedBlocks: blocks.filter((item) => !plannedIds.has(item.id)).length, planSource: snapshot ? 'snapshot' : 'reconstructed', capturedAt: snapshot?.captured_at ?? null, confirmedTasks: this.facts.completedTasks(localDate), focusSeconds, missingExecutionData: completed.length - logged };
   }
 
-  reviewDay(localDate, narrative = '') {
+  reviewDay(localDate, narrative = '', expectedFacts) {
     return this.transaction(this.db, () => {
       const facts = this.factsForDay(localDate);
+      if (expectedFacts !== undefined &&
+          (!expectedFacts || Object.keys(facts).some(key => expectedFacts[key] !== facts[key]))) {
+        throw new Error('复盘事实已变化，本次没有保存，请核对后重新生成');
+      }
       const version = (this.db.prepare('SELECT MAX(version) AS version FROM daily_reviews WHERE local_date=?').get(localDate).version || 0) + 1;
       const result = { id: crypto.randomUUID(), date: localDate, version, facts, narrative: typeof narrative === 'string' ? narrative.slice(0, 5000) : '', createdAt: new Date().toISOString() };
       this.db.prepare('INSERT INTO daily_reviews(id,local_date,version,facts,narrative,created_at) VALUES (?,?,?,?,?,?)').run(result.id, localDate, version, JSON.stringify(facts), result.narrative, result.createdAt);

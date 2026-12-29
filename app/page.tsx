@@ -189,7 +189,7 @@ declare global {
       recordActivity: (command: { type: 'start' | 'pause' | 'resume' | 'finish' | 'cancel'; id?: string; sessionId?: string; taskId?: string; blockId?: string; source?: string }) => Promise<{ id: string; status: string; activeSeconds?: number }>;
       previewDailyReview: (date: string) => Promise<DailyReviewFacts>;
       captureDailyPlan: (date: string) => Promise<{ date: string; capturedAt: string }>;
-      generateDailyReview: (date: string, narrative?: string) => Promise<DailyReviewRecord>;
+      generateDailyReview: (date: string, narrative?: string, expectedFacts?: DailyReviewFacts) => Promise<DailyReviewRecord>;
       listDailyReviews: () => Promise<DailyReviewRecord[]>;
       backupPersonalOs: () => Promise<{ ok: boolean; canceled?: boolean; path?: string }>;
       saveAiConfig: (config: AiConfig) => Promise<AiConfig>;
