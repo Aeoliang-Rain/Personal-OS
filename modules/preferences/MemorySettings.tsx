@@ -175,9 +175,9 @@ export function MemorySettings({ api }: { api?: MemoryDesktopApi }) {
           {editor.splitWeekend && <>
             <small>上方时段适用于周一至周五。恢复旧版前需取消周末设置并确认保存。</small>
             <div className="memory-fields">
-              <label>周末开始时间<Input value={editor.weekendStart} disabled={busy} maxLength={5}
+              <label htmlFor="memory-weekend-start">周末开始时间<Input id="memory-weekend-start" value={editor.weekendStart} disabled={busy} maxLength={5}
                 onChange={event => setEditor({ ...editor, weekendStart: event.target.value })} /></label>
-              <label>周末结束时间<Input value={editor.weekendEnd} disabled={busy} maxLength={5}
+              <label htmlFor="memory-weekend-end">周末结束时间<Input id="memory-weekend-end" value={editor.weekendEnd} disabled={busy} maxLength={5}
                 onChange={event => setEditor({ ...editor, weekendEnd: event.target.value })} /></label>
             </div>
           </>}</>}
